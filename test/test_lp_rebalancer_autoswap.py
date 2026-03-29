@@ -30,6 +30,7 @@ class TestLPRebalancerAutoswap(unittest.TestCase):
             position_offset_pct=Decimal("0.5"),
             autoswap=True,
             swap_buffer_pct=Decimal("0.01"),
+            swap_provider="jupiter/router",
         )
 
         # Mock market data provider
