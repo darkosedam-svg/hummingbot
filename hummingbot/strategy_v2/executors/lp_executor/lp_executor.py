@@ -1,4 +1,3 @@
-import asyncio
 import logging
 from decimal import Decimal
 from typing import Dict, Optional, Union
@@ -45,11 +44,13 @@ class LPExecutor(ExecutorBase):
         strategy: StrategyV2Base,
         config: LPExecutorConfig,
         update_interval: float = 1.0,
+        max_retries: int = 10,
     ):
         # Extract connector names from config for ExecutorBase
         connectors = [config.connector_name]
         super().__init__(strategy, connectors, config, update_interval)
         self.config: LPExecutorConfig = config
+        self._max_retries = max_retries
         self.lp_position_state = LPExecutorState()
         self._pool_info: Optional[Union[CLMMPoolInfo, AMMPoolInfo]] = None
         self._current_price: Optional[Decimal] = None  # Updated from pool_info or position_info
@@ -261,6 +262,7 @@ class LPExecutor(ExecutorBase):
                 quote_token_amount=float(self.config.quote_amount),
                 pool_address=self.config.pool_address,
                 extra_params=self.config.extra_params,
+                max_retries=self._max_retries,
             )
             # Note: If operation fails after all retries, connector re-raises the exception
             # so it will be caught by the except block below
@@ -362,74 +364,10 @@ class LPExecutor(ExecutorBase):
             self._handle_create_failure(e)
 
     def _handle_create_failure(self, error: Exception):
-        """Handle position creation failure.
-
-        Retry logic is handled by the connector. This method handles:
-        - Price moved errors (shift bounds and retry)
-        - Final failures after connector exhausted retries
-        """
-        error_str = str(error)
-
-        # Check if this is a "price moved" error - position bounds need shifting
-        # This is LP-specific and requires shifting bounds, not just a retry
-        is_price_moved = "Price has moved" in error_str or "Position would require" in error_str
-
-        if is_price_moved and self.config.side != 0:
-            # Will shift bounds on next control_task iteration
-            self.logger().info("Price moved during position creation - will shift bounds and retry")
-            self.lp_position_state.active_open_order = None
-            # Stay in OPENING state - will retry with shifted bounds
-            # Schedule bounds shift
-            asyncio.create_task(self._shift_bounds_for_price_move())
-            return
-
-        # Connector exhausted retries or non-retryable error - transition to FAILED
+        """Handle position creation failure - transition to FAILED state."""
         self.logger().error(f"Position creation failed: {error}")
         self.lp_position_state.active_open_order = None
         self.lp_position_state.state = LPExecutorStates.FAILED
-
-    async def _shift_bounds_for_price_move(self):
-        """
-        Shift position bounds when price moved into range during creation.
-        Keeps the same width, shifts by actual price difference to get out of range.
-        """
-        # Fetch current pool price
-        await self.update_pool_info()
-        if not self._current_price:
-            self.logger().warning("Cannot shift bounds - pool price unavailable after retries")
-            return
-
-        current_price = self._current_price
-        old_lower = self.config.lower_price
-        old_upper = self.config.upper_price
-
-        # Use same offset as controller for recovery shift
-        offset = self.config.position_offset_pct / Decimal("100")
-
-        # Calculate width_pct from existing bounds (multiplicative, matching controller)
-        if self.config.side == 1:  # BUY
-            # Controller: lower = upper * (1 - width), so width = 1 - (lower/upper)
-            width_pct = Decimal("1") - (old_lower / old_upper) if old_upper > 0 else Decimal("0.005")
-            # Same as controller: upper = current * (1 - offset), lower = upper * (1 - width)
-            new_upper = current_price * (Decimal("1") - offset)
-            new_lower = new_upper * (Decimal("1") - width_pct)
-        elif self.config.side == 2:  # SELL
-            # Controller: upper = lower * (1 + width), so width = (upper/lower) - 1
-            width_pct = (old_upper / old_lower) - Decimal("1") if old_lower > 0 else Decimal("0.005")
-            # Same as controller: lower = current * (1 + offset), upper = lower * (1 + width)
-            new_lower = current_price * (Decimal("1") + offset)
-            new_upper = new_lower * (Decimal("1") + width_pct)
-        else:
-            return  # Side 0 (BOTH) doesn't need shifting
-
-        # Update config bounds (Pydantic models are mutable)
-        self.config.lower_price = new_lower
-        self.config.upper_price = new_upper
-
-        self.logger().info(
-            f"Price moved - shifting bounds: [{old_lower:.4f}-{old_upper:.4f}] -> "
-            f"[{new_lower:.4f}-{new_upper:.4f}] (price: {current_price:.4f}, offset: {offset:.4f})"
-        )
 
     async def _close_position(self):
         """
@@ -485,6 +423,7 @@ class LPExecutor(ExecutorBase):
                 order_id=order_id,
                 trading_pair=self.config.trading_pair,
                 position_address=self.lp_position_state.position_address,
+                max_retries=self._max_retries,
             )
             # Note: If operation fails after all retries, connector re-raises the exception
             # so it will be caught by the except block below
@@ -673,7 +612,12 @@ class LPExecutor(ExecutorBase):
         reports reflects actual trading activity, not price fluctuations.
 
         Uses stored initial amounts valued at deposit time price.
+        Returns 0 if position was never created (FAILED state).
         """
+        # If position was never created, nothing was filled
+        if self.lp_position_state.initial_base_amount == 0 and self.lp_position_state.initial_quote_amount == 0:
+            return Decimal("0")
+
         # Use stored add_mid_price, fall back to current price if not set
         add_price = self.lp_position_state.add_mid_price
         if add_price <= 0:
@@ -682,13 +626,9 @@ class LPExecutor(ExecutorBase):
         if add_price == 0:
             return Decimal("0")
 
-        # Use stored initial amounts (actual deposited), fall back to config if not set
-        initial_base = (self.lp_position_state.initial_base_amount
-                        if self.lp_position_state.initial_base_amount > 0
-                        else self.config.base_amount)
-        initial_quote = (self.lp_position_state.initial_quote_amount
-                         if self.lp_position_state.initial_quote_amount > 0
-                         else self.config.quote_amount)
+        # Use stored initial amounts (actual deposited)
+        initial_base = self.lp_position_state.initial_base_amount
+        initial_quote = self.lp_position_state.initial_quote_amount
 
         # Initial investment value in pool quote currency
         initial_value = initial_base * add_price + initial_quote
@@ -731,13 +671,9 @@ class LPExecutor(ExecutorBase):
             "position_rent_refunded": float(self.lp_position_state.position_rent_refunded),
             "tx_fee": float(self.lp_position_state.tx_fee),
             "out_of_range_seconds": self.lp_position_state.get_out_of_range_seconds(current_time),
-            # Initial amounts (actual deposited) for inventory tracking; fall back to config if not set
-            "initial_base_amount": float(self.lp_position_state.initial_base_amount
-                                         if self.lp_position_state.initial_base_amount > 0
-                                         else self.config.base_amount),
-            "initial_quote_amount": float(self.lp_position_state.initial_quote_amount
-                                          if self.lp_position_state.initial_quote_amount > 0
-                                          else self.config.quote_amount),
+            # Initial amounts (actual deposited) for inventory tracking
+            "initial_base_amount": float(self.lp_position_state.initial_base_amount),
+            "initial_quote_amount": float(self.lp_position_state.initial_quote_amount),
         }
 
     # Required abstract methods from ExecutorBase
@@ -756,7 +692,12 @@ class LPExecutor(ExecutorBase):
         for consistent reporting across different pools. Uses stored initial
         amounts and add_mid_price for accurate calculation matching lphistory.
         Works for both open positions and closed positions (using final returned amounts).
+        Returns 0 if position was never created (FAILED state).
         """
+        # If position was never created, no P&L
+        if self.lp_position_state.initial_base_amount == 0 and self.lp_position_state.initial_quote_amount == 0:
+            return Decimal("0")
+
         if self._current_price is None or self._current_price == 0:
             return Decimal("0")
         current_price = self._current_price
@@ -764,13 +705,9 @@ class LPExecutor(ExecutorBase):
         # Use stored add_mid_price for initial value, fall back to current price if not set
         add_price = self.lp_position_state.add_mid_price if self.lp_position_state.add_mid_price > 0 else current_price
 
-        # Use stored initial amounts (actual deposited), fall back to config if not set
-        initial_base = (self.lp_position_state.initial_base_amount
-                        if self.lp_position_state.initial_base_amount > 0
-                        else self.config.base_amount)
-        initial_quote = (self.lp_position_state.initial_quote_amount
-                         if self.lp_position_state.initial_quote_amount > 0
-                         else self.config.quote_amount)
+        # Use stored initial amounts (actual deposited)
+        initial_base = self.lp_position_state.initial_base_amount
+        initial_quote = self.lp_position_state.initial_quote_amount
 
         # Initial value (actual deposited amounts, valued at ADD time price)
         initial_value = initial_base * add_price + initial_quote
@@ -802,7 +739,12 @@ class LPExecutor(ExecutorBase):
 
         Both P&L and initial value are converted to global token (USD) for
         consistent percentage calculation across different pools.
+        Returns 0 if position was never created (FAILED state).
         """
+        # If position was never created, no P&L
+        if self.lp_position_state.initial_base_amount == 0 and self.lp_position_state.initial_quote_amount == 0:
+            return Decimal("0")
+
         pnl_global = self.get_net_pnl_quote()  # Already in global token (USD)
         if pnl_global == Decimal("0"):
             return Decimal("0")
@@ -814,13 +756,9 @@ class LPExecutor(ExecutorBase):
         # Use stored add_mid_price for initial value to match get_net_pnl_quote()
         add_price = self.lp_position_state.add_mid_price if self.lp_position_state.add_mid_price > 0 else current_price
 
-        # Use stored initial amounts (actual deposited), fall back to config if not set
-        initial_base = (self.lp_position_state.initial_base_amount
-                        if self.lp_position_state.initial_base_amount > 0
-                        else self.config.base_amount)
-        initial_quote = (self.lp_position_state.initial_quote_amount
-                         if self.lp_position_state.initial_quote_amount > 0
-                         else self.config.quote_amount)
+        # Use stored initial amounts (actual deposited)
+        initial_base = self.lp_position_state.initial_base_amount
+        initial_quote = self.lp_position_state.initial_quote_amount
 
         # Initial value in pool quote currency
         initial_value_quote = initial_base * add_price + initial_quote

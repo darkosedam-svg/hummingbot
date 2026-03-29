@@ -650,7 +650,6 @@ class LPRebalancer(ControllerBase):
             base_amount=base_amt,
             quote_amount=quote_amt,
             side=side,
-            position_offset_pct=self.config.position_offset_pct,
             extra_params=extra_params if extra_params else None,
             keep_position=False,
         )
@@ -828,32 +827,50 @@ class LPRebalancer(ControllerBase):
         status.append(header + " " * (box_width - len(header) + 1) + "|")
         status.append("+" + "-" * box_width + "+")
 
-        # Network, connector, pool
+        # === CONFIG SECTION ===
         line = f"| Network: {self.config.network}"
         status.append(line + " " * (box_width - len(line) + 1) + "|")
 
         line = f"| Pool: {self.config.pool_address}"
         status.append(line + " " * (box_width - len(line) + 1) + "|")
 
-        # Position info from current executor (active or transitioning)
-        executor = self.active_executor() or self.get_tracked_executor()
-        if executor and not executor.is_done:
-            position_address = executor.custom_info.get("position_address", "N/A")
-            line = f"| Position: {position_address}"
-            status.append(line + " " * (box_width - len(line) + 1) + "|")
-
         # Config summary
         side_names = {0: "BOTH", 1: "BUY", 2: "SELL"}
         side_str = side_names.get(self.config.side, '?')
         amt = self.config.total_amount_quote
         width = self.config.position_width_pct
+        offset = self.config.position_offset_pct
         rebal = self.config.rebalance_seconds
-        line = f"| Config: side={side_str}, amount={amt} {self._quote_token}, width={width}%, rebal={rebal}s"
+        line = f"| Config: side={side_str}, amount={amt} {self._quote_token}, width={width}%, offset={offset}%, rebal={rebal}s"
         status.append(line + " " * (box_width - len(line) + 1) + "|")
 
-        # Position fees and assets
+        # Spacer before Position section
+        status.append("|" + " " * box_width + "|")
+
+        # === POSITION SECTION ===
+        executor = self.active_executor() or self.get_tracked_executor()
+
+        # Get position amounts for balance calculations
+        pos_base_amount = Decimal("0")
+        pos_quote_amount = Decimal("0")
+
         if executor and not executor.is_done:
             custom = executor.custom_info
+
+            # Position Address
+            position_address = custom.get("position_address", "N/A")
+            line = f"| Position: {position_address}"
+            status.append(line + " " * (box_width - len(line) + 1) + "|")
+
+            # Assets row: base_amount + quote_amount = total value
+            pos_base_amount = Decimal(str(custom.get("base_amount", 0)))
+            pos_quote_amount = Decimal(str(custom.get("quote_amount", 0)))
+            total_value_quote = Decimal(str(custom.get("total_value_quote", 0)))
+            line = (
+                f"| Assets: {float(pos_base_amount):.6f} {self._base_token} + "
+                f"{float(pos_quote_amount):.6f} {self._quote_token} = {float(total_value_quote):.4f} {self._quote_token}"
+            )
+            status.append(line + " " * (box_width - len(line) + 1) + "|")
 
             # Fees row: base_fee + quote_fee = total
             base_fee = Decimal(str(custom.get("base_fee", 0)))
@@ -861,47 +878,36 @@ class LPRebalancer(ControllerBase):
             fees_earned_quote = Decimal(str(custom.get("fees_earned_quote", 0)))
             line = (
                 f"| Fees: {float(base_fee):.6f} {self._base_token} + "
-                f"{float(quote_fee):.6f} {self._quote_token} = {float(fees_earned_quote):.6f}"
+                f"{float(quote_fee):.6f} {self._quote_token} = {float(fees_earned_quote):.6f} {self._quote_token}"
             )
             status.append(line + " " * (box_width - len(line) + 1) + "|")
 
-            # Value row: base_amount + quote_amount = total value
-            base_amount = Decimal(str(custom.get("base_amount", 0)))
-            quote_amount = Decimal(str(custom.get("quote_amount", 0)))
-            total_value_quote = Decimal(str(custom.get("total_value_quote", 0)))
-            line = (
-                f"| Value: {float(base_amount):.6f} {self._base_token} + "
-                f"{float(quote_amount):.6f} {self._quote_token} = {float(total_value_quote):.4f}"
-            )
-            status.append(line + " " * (box_width - len(line) + 1) + "|")
+            # Price and rebalance thresholds
+            lower_price = custom.get("lower_price")
+            upper_price = custom.get("upper_price")
 
-            # Position range visualization
-            lower_price = executor.custom_info.get("lower_price")
-            upper_price = executor.custom_info.get("upper_price")
-
-            if lower_price and upper_price and self._pool_price:
-                # Show rebalance thresholds (convert % to decimal)
-                # Takes into account price limits - rebalance only happens within limits
+            if lower_price is not None and upper_price is not None and self._pool_price:
                 threshold = self.config.rebalance_threshold_pct / Decimal("100")
                 lower_threshold = Decimal(str(lower_price)) * (Decimal("1") - threshold)
                 upper_threshold = Decimal(str(upper_price)) * (Decimal("1") + threshold)
 
                 # Lower threshold triggers SELL - check sell_price_min
                 if self.config.sell_price_min and lower_threshold < self.config.sell_price_min:
-                    lower_str = "N/A"  # Below sell limit, no rebalance possible
+                    lower_str = "N/A"
                 else:
                     lower_str = f"{float(lower_threshold):.{price_decimals}f}"
 
                 # Upper threshold triggers BUY - check buy_price_max
                 if self.config.buy_price_max and upper_threshold > self.config.buy_price_max:
-                    upper_str = "N/A"  # Above buy limit, no rebalance possible
+                    upper_str = "N/A"
                 else:
                     upper_str = f"{float(upper_threshold):.{price_decimals}f}"
 
                 line = f"| Price: {float(self._pool_price):.{price_decimals}f}  |  Rebalance if: <{lower_str} or >{upper_str}"
                 status.append(line + " " * (box_width - len(line) + 1) + "|")
 
-                state = executor.custom_info.get("state", "UNKNOWN")
+                # Status with icon
+                state = custom.get("state", "UNKNOWN")
                 state_icons = {
                     "IN_RANGE": "●",
                     "OUT_OF_RANGE": "○",
@@ -916,6 +922,7 @@ class LPRebalancer(ControllerBase):
                 line = f"| Position Status: [{state_icon} {state}]"
                 status.append(line + " " * (box_width - len(line) + 1) + "|")
 
+                # Range visualization
                 range_viz = self._create_price_range_visualization(
                     Decimal(str(lower_price)),
                     self._pool_price,
@@ -925,27 +932,28 @@ class LPRebalancer(ControllerBase):
                     line = f"| {viz_line}"
                     status.append(line + " " * (box_width - len(line) + 1) + "|")
 
-                # Show rebalance timer if out of range
-                out_of_range_seconds = executor.custom_info.get("out_of_range_seconds")
+                # Rebalance timer if out of range
+                out_of_range_seconds = custom.get("out_of_range_seconds")
                 if out_of_range_seconds is not None:
-                    # Check if beyond threshold
                     beyond_threshold = self._is_beyond_rebalance_threshold(executor)
                     if beyond_threshold:
                         line = f"| Rebalance: {out_of_range_seconds}s / {self.config.rebalance_seconds}s"
                     else:
                         line = f"| Rebalance: waiting (below {float(self.config.rebalance_threshold_pct):.2f}% threshold)"
                     status.append(line + " " * (box_width - len(line) + 1) + "|")
+        else:
+            line = "| Position: None"
+            status.append(line + " " * (box_width - len(line) + 1) + "|")
 
-        # Price limits visualization
+        # === PRICE LIMITS VISUALIZATION ===
         has_limits = any([
             self.config.sell_price_min, self.config.sell_price_max,
             self.config.buy_price_min, self.config.buy_price_max
         ])
         if has_limits and self._pool_price:
-            # Get position bounds if available
             pos_lower = None
             pos_upper = None
-            if executor:
+            if executor and not executor.is_done:
                 pos_lower = executor.custom_info.get("lower_price")
                 pos_upper = executor.custom_info.get("upper_price")
                 if pos_lower:
@@ -962,56 +970,63 @@ class LPRebalancer(ControllerBase):
                     line = f"| {viz_line}"
                     status.append(line + " " * (box_width - len(line) + 1) + "|")
 
-        # Balance comparison table (formatted like main balance table)
+        # === BALANCES ===
         status.append("|" + " " * box_width + "|")
         try:
-            current_base = self.market_data_provider.get_balance(
+            wallet_base = self.market_data_provider.get_balance(
                 self.config.connector_name, self._base_token
             )
-            current_quote = self.market_data_provider.get_balance(
+            wallet_quote = self.market_data_provider.get_balance(
                 self.config.connector_name, self._quote_token
             )
 
             line = "| Balances:"
             status.append(line + " " * (box_width - len(line) + 1) + "|")
 
-            # Table header
-            header = f"|   {'Asset':<12} {'Initial':>14} {'Current':>14} {'Change':>16}"
+            # Table header: Asset | Initial | Current (wallet) | Position | Change
+            header = f"|   {'Asset':<8} {'Initial':>12} {'Current':>12} {'Position':>12} {'Change':>14}"
             status.append(header + " " * (box_width - len(header) + 1) + "|")
 
             # Base token row
+            # Change = (wallet + position) - initial
             if self._initial_base_balance is not None:
-                base_change = current_base - self._initial_base_balance
+                total_base = wallet_base + pos_base_amount
+                base_change = total_base - self._initial_base_balance
                 init_b = float(self._initial_base_balance)
-                curr_b = float(current_base)
+                wall_b = float(wallet_base)
+                pos_b = float(pos_base_amount)
                 chg_b = float(base_change)
-                line = f"|   {self._base_token:<12} {init_b:>14.6f} {curr_b:>14.6f} {chg_b:>+16.6f}"
+                line = f"|   {self._base_token:<8} {init_b:>12.6f} {wall_b:>12.6f} {pos_b:>12.6f} {chg_b:>+14.6f}"
             else:
-                curr_b = float(current_base)
-                line = f"|   {self._base_token:<12} {'N/A':>14} {curr_b:>14.6f} {'N/A':>16}"
+                wall_b = float(wallet_base)
+                pos_b = float(pos_base_amount)
+                line = f"|   {self._base_token:<8} {'N/A':>12} {wall_b:>12.6f} {pos_b:>12.6f} {'N/A':>14}"
             status.append(line + " " * (box_width - len(line) + 1) + "|")
 
             # Quote token row
             if self._initial_quote_balance is not None:
-                quote_change = current_quote - self._initial_quote_balance
+                total_quote = wallet_quote + pos_quote_amount
+                quote_change = total_quote - self._initial_quote_balance
                 init_q = float(self._initial_quote_balance)
-                curr_q = float(current_quote)
+                wall_q = float(wallet_quote)
+                pos_q = float(pos_quote_amount)
                 chg_q = float(quote_change)
-                line = f"|   {self._quote_token:<12} {init_q:>14.6f} {curr_q:>14.6f} {chg_q:>+16.6f}"
+                line = f"|   {self._quote_token:<8} {init_q:>12.6f} {wall_q:>12.6f} {pos_q:>12.6f} {chg_q:>+14.6f}"
             else:
-                curr_q = float(current_quote)
-                line = f"|   {self._quote_token:<12} {'N/A':>14} {curr_q:>14.6f} {'N/A':>16}"
+                wall_q = float(wallet_quote)
+                pos_q = float(pos_quote_amount)
+                line = f"|   {self._quote_token:<8} {'N/A':>12} {wall_q:>12.6f} {pos_q:>12.6f} {'N/A':>14}"
             status.append(line + " " * (box_width - len(line) + 1) + "|")
         except Exception as e:
             line = f"| Balances: Error fetching ({e})"
             status.append(line + " " * (box_width - len(line) + 1) + "|")
 
-        # Closed positions summary
+        # === CLOSED POSITIONS SUMMARY ===
         status.append("|" + " " * box_width + "|")
 
         closed = [e for e in self.executors_info if e.is_done]
 
-        # Count closed by side (config.side: 0=both, 1=buy, 2=sell)
+        # Count closed by side
         both_count = len([e for e in closed if getattr(e.config, "side", None) == 0])
         buy_count = len([e for e in closed if getattr(e.config, "side", None) == 1])
         sell_count = len([e for e in closed if getattr(e.config, "side", None) == 2])
@@ -1032,7 +1047,7 @@ class LPRebalancer(ControllerBase):
         fb = float(total_fees_base)
         fq = float(total_fees_quote)
         fv = float(total_fees_value)
-        line = f"| Fees Collected: {fb:.6f} {self._base_token} + {fq:.6f} {self._quote_token} = {fv:.6f}"
+        line = f"| Fees Collected: {fb:.6f} {self._base_token} + {fq:.6f} {self._quote_token} = {fv:.6f} {self._quote_token}"
         status.append(line + " " * (box_width - len(line) + 1) + "|")
 
         status.append("+" + "-" * box_width + "+")

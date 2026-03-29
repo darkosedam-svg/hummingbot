@@ -1,4 +1,3 @@
-import asyncio
 from decimal import Decimal
 from test.isolated_asyncio_wrapper_test_case import IsolatedAsyncioWrapperTestCase
 from test.logger_mixin_for_test import LoggerMixinForTest
@@ -319,24 +318,6 @@ class TestLPExecutor(IsolatedAsyncioWrapperTestCase, LoggerMixinForTest):
         executor._handle_create_failure(Exception("Test error"))
 
         self.assertEqual(executor.lp_position_state.state, LPExecutorStates.FAILED)
-        self.assertIsNone(executor.lp_position_state.active_open_order)
-
-    async def test_handle_create_failure_price_moved_shifts_bounds(self):
-        """Test _handle_create_failure schedules bounds shift for price moved errors"""
-        config = self.get_default_config()
-        config.side = 1  # Non-zero side (directional position)
-        executor = self.get_executor(config)
-        executor.lp_position_state.state = LPExecutorStates.OPENING
-        executor.lp_position_state.active_open_order = MagicMock()
-
-        # Price moved error should trigger bounds shift, not FAILED state
-        with patch.object(executor, '_shift_bounds_for_price_move', new_callable=AsyncMock):
-            executor._handle_create_failure(Exception("Price has moved outside range"))
-            # Give the task a chance to be scheduled
-            await asyncio.sleep(0)
-
-        # Should stay in OPENING state (will retry with shifted bounds)
-        self.assertEqual(executor.lp_position_state.state, LPExecutorStates.OPENING)
         self.assertIsNone(executor.lp_position_state.active_open_order)
 
     def test_handle_close_failure_transitions_to_failed(self):

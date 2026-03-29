@@ -30,13 +30,14 @@ class SwapExecutorConfig(ExecutorConfigBase):
     """
     type: Literal["swap_executor"] = "swap_executor"
 
-    # Network identification (e.g., "solana-mainnet-beta", "ethereum-mainnet")
-    network: str
-    trading_pair: str
-
     # Connector to use for the swap (e.g., "jupiter/router", "meteora/clmm")
     # This connector handles order tracking, events, and retry logic
     connector_name: str
+    trading_pair: str
+
+    # Network identification (e.g., "solana-mainnet-beta", "ethereum-mainnet")
+    # Optional - uses connector's default network if not provided
+    network: Optional[str] = None
 
     # Trade parameters
     side: TradeType        # BUY or SELL

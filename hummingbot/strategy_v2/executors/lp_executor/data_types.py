@@ -56,10 +56,6 @@ class LPExecutorConfig(ExecutorConfigBase):
     # Position side: 0=BOTH, 1=BUY (quote only), 2=SELL (base only)
     side: int = 0
 
-    # Offset from current price to ensure single-sided positions start out-of-range
-    # Used when shifting bounds after price moves (e.g., 0.01 = 0.01%)
-    position_offset_pct: Decimal = Decimal("0.01")
-
     # Auto-close: close position after being out of range for this many seconds
     # None = no auto-close - position stays open indefinitely until manually closed or executor stopped
     # above_range: closes when price >= upper_price for this duration

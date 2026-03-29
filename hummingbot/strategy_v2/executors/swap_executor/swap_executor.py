@@ -69,6 +69,7 @@ class SwapExecutor(ExecutorBase):
         strategy: StrategyV2Base,
         config: SwapExecutorConfig,
         update_interval: float = 1.0,
+        max_retries: int = 10,
     ):
         """
         Initialize SwapExecutor.
@@ -77,13 +78,12 @@ class SwapExecutor(ExecutorBase):
             strategy: The strategy instance
             config: SwapExecutorConfig with swap parameters
             update_interval: Interval between control_task calls
+            max_retries: Maximum retries for swap operations (passed to connector)
         """
-        # Parse network to get chain
-        self._chain, self._network_name = self.parse_network(config.network)
-
         # Pass connector_name to ExecutorBase so it registers for events
         super().__init__(strategy, [config.connector_name], config, update_interval)
         self.config: SwapExecutorConfig = config
+        self._max_retries = max_retries
         self._state = SwapExecutorStates.NOT_STARTED
         self._executed_amount: Decimal = Decimal("0")
         self._executed_price: Decimal = Decimal("0")
@@ -91,6 +91,9 @@ class SwapExecutor(ExecutorBase):
         self._exchange_order_id: Optional[str] = None  # Transaction hash/signature
         self._order_id: Optional[str] = None  # Internal order ID from connector
         self._selected_provider: Optional[str] = None  # Provider used for multi-provider comparison
+        # Network info - resolved in on_start from config or connector
+        self._chain: Optional[str] = None
+        self._network_name: Optional[str] = None
 
     def _validate_and_normalize_connector(self, connector_name: str) -> Optional[str]:
         """
@@ -116,7 +119,7 @@ class SwapExecutor(ExecutorBase):
         return normalized
 
     async def on_start(self):
-        """Start executor - validates connector before first control_task."""
+        """Start executor - validates connector and resolves network."""
         await super().on_start()
 
         # Validate and normalize connector name (auto-append /router if needed)
@@ -128,6 +131,22 @@ class SwapExecutor(ExecutorBase):
         if normalized_connector != self.config.connector_name:
             self.logger().info(f"Normalized connector: {self.config.connector_name} -> {normalized_connector}")
             object.__setattr__(self.config, 'connector_name', normalized_connector)
+
+        # Resolve network from config or connector
+        connector = self._get_connector()
+        if self.config.network:
+            # User provided network - parse it
+            self._chain, self._network_name = self.parse_network(self.config.network)
+        elif connector:
+            # Get network from connector
+            self._chain = connector.chain
+            self._network_name = connector.network
+            self.logger().info(f"Using connector network: {self._chain}-{self._network_name}")
+        else:
+            self.logger().error("No network provided and connector not available")
+            self.close_type = CloseType.FAILED
+            self.stop()
+            return
 
     def _get_connector(self) -> Optional[GatewaySwap]:
         """Get the connector for this swap."""
@@ -364,6 +383,7 @@ class SwapExecutor(ExecutorBase):
                 price=price,
                 pool_address=selected_pool_address,
                 slippage_pct=self.config.slippage_pct,
+                max_retries=self._max_retries,
             )
 
             self.logger().info(f"Swap order placed: {self._order_id}")
@@ -493,9 +513,11 @@ class SwapExecutor(ExecutorBase):
 
     def get_custom_info(self) -> Dict:
         """Return custom info for reporting."""
+        # Use resolved network or config network
+        network = f"{self._chain}-{self._network_name}" if self._chain and self._network_name else self.config.network
         return {
             "state": self._state.value,
-            "network": self.config.network,
+            "network": network,
             "connector_name": self.config.connector_name,
             "side": self.config.side.name,
             "amount": float(self.config.amount),

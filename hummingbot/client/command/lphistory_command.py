@@ -281,28 +281,17 @@ class LPHistoryCommand:
         closed_position_count = len(closed_positions)
         lines.append(f"Positions Opened: {open_position_count + closed_position_count}  |  Positions Closed: {closed_position_count}")
 
-        # Closed Positions table - grouped by side (buy=quote only, sell=base only, both=double-sided)
-        # Determine side based on ADD amounts: base only=sell, quote only=buy, both=both
-        buy_positions = [(o, c) for o, c in zip(opens, closes) if o.base_amount == 0 or o.base_amount is None]
-        sell_positions = [(o, c) for o, c in zip(opens, closes) if o.quote_amount == 0 or o.quote_amount is None]
-        both_positions = [(o, c) for o, c in zip(opens, closes)
-                          if (o, c) not in buy_positions and (o, c) not in sell_positions]
+        # Closed Positions summary
+        total_volume_base = sum(Decimal(str(o.base_amount or 0)) + Decimal(str(c.base_amount or 0)) for o, c in zip(opens, closes))
+        total_volume_quote = sum(Decimal(str(o.quote_amount or 0)) + Decimal(str(c.quote_amount or 0)) for o, c in zip(opens, closes))
 
-        # Column order matches side values: both(0), buy(1), sell(2)
-        pos_columns = ["", "both", "buy", "sell"]
         pos_data = [
-            [f"{'Number of positions':<27}", len(both_positions), len(buy_positions), len(sell_positions)],
-            [f"{f'Total volume ({base})':<27}",
-             smart_round(sum(Decimal(str(o.base_amount or 0)) + Decimal(str(c.base_amount or 0)) for o, c in both_positions), precision),
-             smart_round(sum(Decimal(str(o.base_amount or 0)) + Decimal(str(c.base_amount or 0)) for o, c in buy_positions), precision),
-             smart_round(sum(Decimal(str(o.base_amount or 0)) + Decimal(str(c.base_amount or 0)) for o, c in sell_positions), precision)],
-            [f"{f'Total volume ({quote})':<27}",
-             smart_round(sum(Decimal(str(o.quote_amount or 0)) + Decimal(str(c.quote_amount or 0)) for o, c in both_positions), precision),
-             smart_round(sum(Decimal(str(o.quote_amount or 0)) + Decimal(str(c.quote_amount or 0)) for o, c in buy_positions), precision),
-             smart_round(sum(Decimal(str(o.quote_amount or 0)) + Decimal(str(c.quote_amount or 0)) for o, c in sell_positions), precision)],
+            ["Number of positions     ", closed_position_count],
+            [f"Total volume ({base})   ", smart_round(total_volume_base, precision)],
+            [f"Total volume ({quote})  ", smart_round(total_volume_quote, precision)],
         ]
-        pos_df = pd.DataFrame(data=pos_data, columns=pos_columns)
-        lines.extend(["", "  Closed Positions:"] + ["    " + line for line in pos_df.to_string(index=False).split("\n")])
+        pos_df = pd.DataFrame(data=pos_data)
+        lines.extend(["", "  Closed Positions:"] + ["    " + line for line in pos_df.to_string(index=False, header=False).split("\n")])
 
         # Assets table
         assets_columns = ["", "add", "remove", "fees"]
