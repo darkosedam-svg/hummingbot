@@ -537,13 +537,18 @@ class GatewayLp(GatewaySwap):
         quote_amount_in_base = (quote_token_amount or 0.0) / price if price > 0 else 0.0
         total_amount_in_base = base_amount + quote_amount_in_base
 
-        # Start tracking order with calculated amount
-        self.start_tracking_order(order_id=order_id,
-                                  trading_pair=trading_pair,
-                                  trade_type=trade_type,
-                                  price=Decimal(str(price)),
-                                  amount=Decimal(str(total_amount_in_base)),
-                                  order_type=OrderType.AMM_ADD)
+        # Check if order is already being tracked (prevents duplicate tracking on retry)
+        existing_order = self._order_tracker.fetch_order(order_id)
+        if existing_order is not None:
+            self.logger().debug(f"Order {order_id} already tracked, skipping start_tracking_order")
+        else:
+            # Start tracking order with calculated amount
+            self.start_tracking_order(order_id=order_id,
+                                      trading_pair=trading_pair,
+                                      trade_type=trade_type,
+                                      price=Decimal(str(price)),
+                                      amount=Decimal(str(total_amount_in_base)),
+                                      order_type=OrderType.AMM_ADD)
 
         # Determine position price range
         # Priority: explicit prices > width percentages
@@ -753,11 +758,16 @@ class GatewayLp(GatewaySwap):
         if get_connector_type(self.connector_name) != ConnectorType.CLMM:
             raise ValueError(f"Connector {self.connector_name} is not of type CLMM.")
 
-        # Start tracking order
-        self.start_tracking_order(order_id=order_id,
-                                  trading_pair=trading_pair,
-                                  trade_type=trade_type,
-                                  order_type=OrderType.AMM_REMOVE)
+        # Check if order is already being tracked (prevents duplicate tracking on retry)
+        existing_order = self._order_tracker.fetch_order(order_id)
+        if existing_order is not None:
+            self.logger().debug(f"Order {order_id} already tracked, skipping start_tracking_order")
+        else:
+            # Start tracking order
+            self.start_tracking_order(order_id=order_id,
+                                      trading_pair=trading_pair,
+                                      trade_type=trade_type,
+                                      order_type=OrderType.AMM_REMOVE)
 
         # Store metadata for event triggering (will be enriched with response data)
         self._lp_orders_metadata[order_id] = {
@@ -829,11 +839,16 @@ class GatewayLp(GatewaySwap):
         if get_connector_type(self.connector_name) != ConnectorType.CLMM:
             raise ValueError(f"Connector {self.connector_name} is not of type CLMM.")
 
-        # Start tracking order
-        self.start_tracking_order(order_id=order_id,
-                                  trading_pair=trading_pair,
-                                  trade_type=trade_type,
-                                  order_type=OrderType.AMM_REMOVE)
+        # Check if order is already being tracked (prevents duplicate tracking on retry)
+        existing_order = self._order_tracker.fetch_order(order_id)
+        if existing_order is not None:
+            self.logger().debug(f"Order {order_id} already tracked, skipping start_tracking_order")
+        else:
+            # Start tracking order
+            self.start_tracking_order(order_id=order_id,
+                                      trading_pair=trading_pair,
+                                      trade_type=trade_type,
+                                      order_type=OrderType.AMM_REMOVE)
 
         # Store metadata for event triggering (will be enriched with response data)
         self._lp_orders_metadata[order_id] = {

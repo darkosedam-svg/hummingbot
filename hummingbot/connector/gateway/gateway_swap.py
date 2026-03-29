@@ -132,28 +132,34 @@ class GatewaySwap(GatewayBase):
         price = self.quantize_order_price(trading_pair, price)
 
         base, quote = trading_pair.split("-")
-        self.start_tracking_order(order_id=order_id,
-                                  trading_pair=trading_pair,
-                                  trade_type=trade_type,
-                                  price=price,
-                                  amount=amount)
 
-        # Emit order created event immediately so OrdersRecorder creates the order in DB
-        event_class = BuyOrderCreatedEvent if trade_type == TradeType.BUY else SellOrderCreatedEvent
-        event_tag = MarketEvent.BuyOrderCreated if trade_type == TradeType.BUY else MarketEvent.SellOrderCreated
-        self.trigger_event(
-            event_tag,
-            event_class(
-                timestamp=self.current_timestamp,
-                type=OrderType.MARKET,
-                trading_pair=trading_pair,
-                amount=amount,
-                price=price,
-                order_id=order_id,
-                creation_timestamp=self.current_timestamp,
-                exchange_order_id=None,  # Not known yet
+        # Check if order is already being tracked (prevents duplicate events on retry)
+        existing_order = self._order_tracker.fetch_order(order_id)
+        if existing_order is not None:
+            self.logger().debug(f"Order {order_id} already tracked, skipping event emission")
+        else:
+            self.start_tracking_order(order_id=order_id,
+                                      trading_pair=trading_pair,
+                                      trade_type=trade_type,
+                                      price=price,
+                                      amount=amount)
+
+            # Emit order created event immediately so OrdersRecorder creates the order in DB
+            event_class = BuyOrderCreatedEvent if trade_type == TradeType.BUY else SellOrderCreatedEvent
+            event_tag = MarketEvent.BuyOrderCreated if trade_type == TradeType.BUY else MarketEvent.SellOrderCreated
+            self.trigger_event(
+                event_tag,
+                event_class(
+                    timestamp=self.current_timestamp,
+                    type=OrderType.MARKET,
+                    trading_pair=trading_pair,
+                    amount=amount,
+                    price=price,
+                    order_id=order_id,
+                    creation_timestamp=self.current_timestamp,
+                    exchange_order_id=None,  # Not known yet
+                )
             )
-        )
 
         # Extract optional parameters
         quote_id = kwargs.get("quote_id")
