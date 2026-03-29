@@ -849,3 +849,92 @@ class TestSwapExecutor(IsolatedAsyncioWrapperTestCase, LoggerMixinForTest):
 
         pool_address = await executor._get_pool_address_for_provider(mock_gateway, "raydium/clmm")
         self.assertEqual(pool_address, "0xpool123")
+
+    # Connector validation tests
+
+    @patch("hummingbot.strategy_v2.executors.gateway_utils.GATEWAY_CONNECTORS", [
+        "jupiter/router",
+        "uniswap/router",
+        "meteora/clmm",
+    ])
+    async def test_on_start_normalizes_connector_auto_append_router(self):
+        """Test on_start auto-appends /router to base connector name."""
+        config = SwapExecutorConfig(
+            id="test-swap",
+            timestamp=123,
+            connector_name="jupiter",  # No /router suffix
+            network="solana-mainnet-beta",
+            trading_pair="SOL-USDC",
+            side=TradeType.BUY,
+            amount=Decimal("1.0"),
+        )
+        executor = self.get_swap_executor_from_config(config)
+
+        await executor.on_start()
+
+        # Connector name should be normalized
+        self.assertEqual(executor.config.connector_name, "jupiter/router")
+
+    @patch("hummingbot.strategy_v2.executors.gateway_utils.GATEWAY_CONNECTORS", [
+        "jupiter/router",
+        "uniswap/router",
+    ])
+    async def test_on_start_keeps_existing_router_suffix(self):
+        """Test on_start keeps existing /router suffix."""
+        config = SwapExecutorConfig(
+            id="test-swap",
+            timestamp=123,
+            connector_name="jupiter/router",
+            network="solana-mainnet-beta",
+            trading_pair="SOL-USDC",
+            side=TradeType.BUY,
+            amount=Decimal("1.0"),
+        )
+        executor = self.get_swap_executor_from_config(config)
+
+        await executor.on_start()
+
+        self.assertEqual(executor.config.connector_name, "jupiter/router")
+
+    @patch("hummingbot.strategy_v2.executors.gateway_utils.GATEWAY_CONNECTORS", [
+        "jupiter/router",
+        "meteora/clmm",
+    ])
+    async def test_on_start_fails_wrong_connector_type(self):
+        """Test on_start fails when connector has wrong type suffix."""
+        config = SwapExecutorConfig(
+            id="test-swap",
+            timestamp=123,
+            connector_name="meteora/clmm",  # CLMM instead of router
+            network="solana-mainnet-beta",
+            trading_pair="SOL-USDC",
+            side=TradeType.BUY,
+            amount=Decimal("1.0"),
+        )
+        executor = self.get_swap_executor_from_config(config)
+        executor._status = RunnableStatus.RUNNING
+
+        await executor.on_start()
+
+        self.assertEqual(executor.close_type, CloseType.FAILED)
+
+    @patch("hummingbot.strategy_v2.executors.gateway_utils.GATEWAY_CONNECTORS", [
+        "jupiter/router",
+    ])
+    async def test_on_start_fails_connector_not_found(self):
+        """Test on_start fails when connector is not found in Gateway."""
+        config = SwapExecutorConfig(
+            id="test-swap",
+            timestamp=123,
+            connector_name="nonexistent/router",
+            network="solana-mainnet-beta",
+            trading_pair="SOL-USDC",
+            side=TradeType.BUY,
+            amount=Decimal("1.0"),
+        )
+        executor = self.get_swap_executor_from_config(config)
+        executor._status = RunnableStatus.RUNNING
+
+        await executor.on_start()
+
+        self.assertEqual(executor.close_type, CloseType.FAILED)

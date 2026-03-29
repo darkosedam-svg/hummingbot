@@ -3,7 +3,6 @@ import logging
 from decimal import Decimal
 from typing import Dict, Optional, Union
 
-from hummingbot.client.settings import GATEWAY_CONNECTORS
 from hummingbot.connector.gateway.gateway_lp import AMMPoolInfo, CLMMPoolInfo
 from hummingbot.connector.utils import split_hb_trading_pair
 from hummingbot.core.data_type.common import TradeType
@@ -12,6 +11,7 @@ from hummingbot.core.rate_oracle.rate_oracle import RateOracle
 from hummingbot.logger import HummingbotLogger
 from hummingbot.strategy.strategy_v2_base import StrategyV2Base
 from hummingbot.strategy_v2.executors.executor_base import ExecutorBase
+from hummingbot.strategy_v2.executors.gateway_utils import validate_and_normalize_connector
 from hummingbot.strategy_v2.executors.lp_executor.data_types import LPExecutorConfig, LPExecutorState, LPExecutorStates
 from hummingbot.strategy_v2.models.base import RunnableStatus
 from hummingbot.strategy_v2.models.executors import CloseType, TrackedOrder
@@ -68,52 +68,14 @@ class LPExecutor(ExecutorBase):
         Returns:
             Normalized connector name, or None if validation failed (executor stopped)
         """
-        # If already has suffix, validate it's /clmm and exists
-        if "/" in connector_name:
-            base, connector_type = connector_name.split("/", 1)
-            if connector_type != "clmm":
-                self.logger().error(
-                    f"LP executor requires /clmm connector type. "
-                    f"'{connector_type}' is not supported for LP positions."
-                )
-                self.close_type = CloseType.FAILED
-                self.stop()
-                return None
-
-            if connector_name not in GATEWAY_CONNECTORS:
-                clmm_connectors = [c for c in GATEWAY_CONNECTORS if '/clmm' in c]
-                self.logger().error(
-                    f"Connector '{connector_name}' not found in Gateway. "
-                    f"Available CLMM connectors: {clmm_connectors}"
-                )
-                self.close_type = CloseType.FAILED
-                self.stop()
-                return None
-
-            return connector_name
-
-        # Base name only - auto-append /clmm
-        clmm_name = f"{connector_name}/clmm"
-
-        if clmm_name in GATEWAY_CONNECTORS:
-            return clmm_name
-        else:
-            # Check if connector exists at all with any type
-            matching = [c for c in GATEWAY_CONNECTORS if c.startswith(f"{connector_name}/")]
-            if matching:
-                self.logger().error(
-                    f"Connector '{connector_name}' doesn't support CLMM. "
-                    f"Available types for {connector_name}: {matching}"
-                )
-            else:
-                clmm_connectors = [c for c in GATEWAY_CONNECTORS if '/clmm' in c]
-                self.logger().error(
-                    f"Connector '{connector_name}' not found in Gateway. "
-                    f"Available CLMM connectors: {clmm_connectors}"
-                )
+        normalized, success = validate_and_normalize_connector(
+            connector_name, "clmm", self.logger().error
+        )
+        if not success:
             self.close_type = CloseType.FAILED
             self.stop()
             return None
+        return normalized
 
     async def on_start(self):
         """Start executor - will create position in first control_task"""

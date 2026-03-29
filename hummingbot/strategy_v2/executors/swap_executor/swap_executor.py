@@ -23,6 +23,7 @@ from hummingbot.core.gateway.gateway_http_client import GatewayHttpClient
 from hummingbot.logger import HummingbotLogger
 from hummingbot.strategy.strategy_v2_base import StrategyV2Base
 from hummingbot.strategy_v2.executors.executor_base import ExecutorBase
+from hummingbot.strategy_v2.executors.gateway_utils import validate_and_normalize_connector
 from hummingbot.strategy_v2.executors.swap_executor.data_types import SwapExecutorConfig, SwapExecutorStates
 from hummingbot.strategy_v2.models.executors import CloseType
 
@@ -90,6 +91,43 @@ class SwapExecutor(ExecutorBase):
         self._exchange_order_id: Optional[str] = None  # Transaction hash/signature
         self._order_id: Optional[str] = None  # Internal order ID from connector
         self._selected_provider: Optional[str] = None  # Provider used for multi-provider comparison
+
+    def _validate_and_normalize_connector(self, connector_name: str) -> Optional[str]:
+        """
+        Validate and normalize connector name for swap executor.
+
+        - If connector already has /router suffix, validates it exists
+        - If connector is base name only (e.g., "jupiter"), auto-appends /router
+        - Uses GATEWAY_CONNECTORS list populated at gateway startup
+
+        Args:
+            connector_name: Connector name from config
+
+        Returns:
+            Normalized connector name, or None if validation failed (executor stopped)
+        """
+        normalized, success = validate_and_normalize_connector(
+            connector_name, "router", self.logger().error
+        )
+        if not success:
+            self.close_type = CloseType.FAILED
+            self.stop()
+            return None
+        return normalized
+
+    async def on_start(self):
+        """Start executor - validates connector before first control_task."""
+        await super().on_start()
+
+        # Validate and normalize connector name (auto-append /router if needed)
+        normalized_connector = self._validate_and_normalize_connector(self.config.connector_name)
+        if normalized_connector is None:
+            # Validation failed - executor already stopped
+            return
+
+        if normalized_connector != self.config.connector_name:
+            self.logger().info(f"Normalized connector: {self.config.connector_name} -> {normalized_connector}")
+            object.__setattr__(self.config, 'connector_name', normalized_connector)
 
     def _get_connector(self) -> Optional[GatewaySwap]:
         """Get the connector for this swap."""

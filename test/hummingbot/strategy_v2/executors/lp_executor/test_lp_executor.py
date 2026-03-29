@@ -1056,7 +1056,7 @@ class TestLPExecutor(IsolatedAsyncioWrapperTestCase, LoggerMixinForTest):
             self.assertEqual(executor.close_type, CloseType.FAILED)
             mock_stop.assert_called_once()
 
-    @patch('hummingbot.strategy_v2.executors.lp_executor.lp_executor.GATEWAY_CONNECTORS', {'meteora/clmm'})
+    @patch('hummingbot.strategy_v2.executors.gateway_utils.GATEWAY_CONNECTORS', {'meteora/clmm'})
     def test_validate_connector_wrong_type(self):
         """Test connector validation fails for non-CLMM type"""
         config = LPExecutorConfig(
@@ -1079,7 +1079,7 @@ class TestLPExecutor(IsolatedAsyncioWrapperTestCase, LoggerMixinForTest):
         self.assertEqual(executor.close_type, CloseType.FAILED)
         executor.stop.assert_called_once()
 
-    @patch('hummingbot.strategy_v2.executors.lp_executor.lp_executor.GATEWAY_CONNECTORS', {'meteora/clmm'})
+    @patch('hummingbot.strategy_v2.executors.gateway_utils.GATEWAY_CONNECTORS', {'meteora/clmm'})
     def test_validate_connector_not_found(self):
         """Test connector validation fails for unknown connector"""
         config = LPExecutorConfig(
@@ -1102,7 +1102,7 @@ class TestLPExecutor(IsolatedAsyncioWrapperTestCase, LoggerMixinForTest):
         self.assertEqual(executor.close_type, CloseType.FAILED)
         executor.stop.assert_called_once()
 
-    @patch('hummingbot.strategy_v2.executors.lp_executor.lp_executor.GATEWAY_CONNECTORS', {'meteora/clmm', 'orca/amm'})
+    @patch('hummingbot.strategy_v2.executors.gateway_utils.GATEWAY_CONNECTORS', {'meteora/clmm', 'orca/amm'})
     def test_validate_connector_base_name_no_clmm_with_other_type(self):
         """Test connector validation fails for base name with non-CLMM type available"""
         config = LPExecutorConfig(
@@ -1125,7 +1125,7 @@ class TestLPExecutor(IsolatedAsyncioWrapperTestCase, LoggerMixinForTest):
         self.assertEqual(executor.close_type, CloseType.FAILED)
         executor.stop.assert_called_once()
 
-    @patch('hummingbot.strategy_v2.executors.lp_executor.lp_executor.GATEWAY_CONNECTORS', {'meteora/clmm'})
+    @patch('hummingbot.strategy_v2.executors.gateway_utils.GATEWAY_CONNECTORS', {'meteora/clmm'})
     def test_validate_connector_base_name_not_found(self):
         """Test connector validation fails for unknown base name"""
         config = LPExecutorConfig(
@@ -1148,7 +1148,7 @@ class TestLPExecutor(IsolatedAsyncioWrapperTestCase, LoggerMixinForTest):
         self.assertEqual(executor.close_type, CloseType.FAILED)
         executor.stop.assert_called_once()
 
-    @patch('hummingbot.strategy_v2.executors.lp_executor.lp_executor.GATEWAY_CONNECTORS', {'meteora/clmm'})
+    @patch('hummingbot.strategy_v2.executors.gateway_utils.GATEWAY_CONNECTORS', {'meteora/clmm'})
     def test_validate_connector_success_full_name(self):
         """Test connector validation succeeds with full name"""
         executor = self.get_executor()
@@ -1157,7 +1157,7 @@ class TestLPExecutor(IsolatedAsyncioWrapperTestCase, LoggerMixinForTest):
 
         self.assertEqual(result, "meteora/clmm")
 
-    @patch('hummingbot.strategy_v2.executors.lp_executor.lp_executor.GATEWAY_CONNECTORS', {'meteora/clmm'})
+    @patch('hummingbot.strategy_v2.executors.gateway_utils.GATEWAY_CONNECTORS', {'meteora/clmm'})
     def test_validate_connector_success_base_name(self):
         """Test connector validation auto-appends /clmm"""
         executor = self.get_executor()
@@ -1184,7 +1184,7 @@ class TestLPExecutor(IsolatedAsyncioWrapperTestCase, LoggerMixinForTest):
         connector = self.strategy.connectors["meteora/clmm"]
         connector.resolve_trading_pair_from_pool = AsyncMock(return_value={"trading_pair": "SOL-USDC"})
 
-        with patch('hummingbot.strategy_v2.executors.lp_executor.lp_executor.GATEWAY_CONNECTORS', {'meteora/clmm'}):
+        with patch('hummingbot.strategy_v2.executors.gateway_utils.GATEWAY_CONNECTORS', {'meteora/clmm'}):
             await executor.on_start()
 
         self.assertEqual(executor.config.trading_pair, "SOL-USDC")
@@ -1208,7 +1208,7 @@ class TestLPExecutor(IsolatedAsyncioWrapperTestCase, LoggerMixinForTest):
         connector = self.strategy.connectors["meteora/clmm"]
         connector.resolve_trading_pair_from_pool = AsyncMock(return_value=None)
 
-        with patch('hummingbot.strategy_v2.executors.lp_executor.lp_executor.GATEWAY_CONNECTORS', {'meteora/clmm'}):
+        with patch('hummingbot.strategy_v2.executors.gateway_utils.GATEWAY_CONNECTORS', {'meteora/clmm'}):
             await executor.on_start()
 
         self.assertEqual(executor.close_type, CloseType.FAILED)
@@ -1229,7 +1229,7 @@ class TestLPExecutor(IsolatedAsyncioWrapperTestCase, LoggerMixinForTest):
         )
         executor = self.get_executor(config)
 
-        with patch('hummingbot.strategy_v2.executors.lp_executor.lp_executor.GATEWAY_CONNECTORS', {'meteora/clmm'}):
+        with patch('hummingbot.strategy_v2.executors.gateway_utils.GATEWAY_CONNECTORS', {'meteora/clmm'}):
             await executor.on_start()
 
         self.assertEqual(executor.config.connector_name, "meteora/clmm")
