@@ -1046,3 +1046,197 @@ class TestLPExecutor(IsolatedAsyncioWrapperTestCase, LoggerMixinForTest):
             await executor.control_task()
 
         connector.get_pool_info_by_address.assert_called_once()
+
+    async def test_control_task_failed_state(self):
+        """Test control_task handles FAILED state"""
+        executor = self.get_executor()
+        executor._status = RunnableStatus.RUNNING
+        executor.lp_position_state.state = LPExecutorStates.FAILED
+
+        mock_pool_info = MagicMock()
+        mock_pool_info.price = 100.0
+        connector = self.strategy.connectors["meteora/clmm"]
+        connector.get_pool_info_by_address = AsyncMock(return_value=mock_pool_info)
+
+        with patch.object(executor, 'stop') as mock_stop:
+            await executor.control_task()
+            self.assertEqual(executor.close_type, CloseType.FAILED)
+            mock_stop.assert_called_once()
+
+    @patch('hummingbot.strategy_v2.executors.lp_executor.lp_executor.GATEWAY_CONNECTORS', {'meteora/clmm'})
+    def test_validate_connector_wrong_type(self):
+        """Test connector validation fails for non-CLMM type"""
+        config = LPExecutorConfig(
+            id="test-lp-1",
+            timestamp=1234567890,
+            connector_name="meteora/amm",  # Wrong type
+            trading_pair="SOL-USDC",
+            pool_address="pool123",
+            lower_price=Decimal("95"),
+            upper_price=Decimal("105"),
+            base_amount=Decimal("1.0"),
+            quote_amount=Decimal("100"),
+        )
+        executor = self.get_executor(config)
+        executor.stop = MagicMock()
+
+        result = executor._validate_and_normalize_connector("meteora/amm")
+
+        self.assertIsNone(result)
+        self.assertEqual(executor.close_type, CloseType.FAILED)
+        executor.stop.assert_called_once()
+
+    @patch('hummingbot.strategy_v2.executors.lp_executor.lp_executor.GATEWAY_CONNECTORS', {'meteora/clmm'})
+    def test_validate_connector_not_found(self):
+        """Test connector validation fails for unknown connector"""
+        config = LPExecutorConfig(
+            id="test-lp-1",
+            timestamp=1234567890,
+            connector_name="unknown/clmm",
+            trading_pair="SOL-USDC",
+            pool_address="pool123",
+            lower_price=Decimal("95"),
+            upper_price=Decimal("105"),
+            base_amount=Decimal("1.0"),
+            quote_amount=Decimal("100"),
+        )
+        executor = self.get_executor(config)
+        executor.stop = MagicMock()
+
+        result = executor._validate_and_normalize_connector("unknown/clmm")
+
+        self.assertIsNone(result)
+        self.assertEqual(executor.close_type, CloseType.FAILED)
+        executor.stop.assert_called_once()
+
+    @patch('hummingbot.strategy_v2.executors.lp_executor.lp_executor.GATEWAY_CONNECTORS', {'meteora/clmm', 'orca/amm'})
+    def test_validate_connector_base_name_no_clmm_with_other_type(self):
+        """Test connector validation fails for base name with non-CLMM type available"""
+        config = LPExecutorConfig(
+            id="test-lp-1",
+            timestamp=1234567890,
+            connector_name="orca",  # orca/amm exists but not orca/clmm
+            trading_pair="SOL-USDC",
+            pool_address="pool123",
+            lower_price=Decimal("95"),
+            upper_price=Decimal("105"),
+            base_amount=Decimal("1.0"),
+            quote_amount=Decimal("100"),
+        )
+        executor = self.get_executor(config)
+        executor.stop = MagicMock()
+
+        result = executor._validate_and_normalize_connector("orca")
+
+        self.assertIsNone(result)
+        self.assertEqual(executor.close_type, CloseType.FAILED)
+        executor.stop.assert_called_once()
+
+    @patch('hummingbot.strategy_v2.executors.lp_executor.lp_executor.GATEWAY_CONNECTORS', {'meteora/clmm'})
+    def test_validate_connector_base_name_not_found(self):
+        """Test connector validation fails for unknown base name"""
+        config = LPExecutorConfig(
+            id="test-lp-1",
+            timestamp=1234567890,
+            connector_name="unknown",
+            trading_pair="SOL-USDC",
+            pool_address="pool123",
+            lower_price=Decimal("95"),
+            upper_price=Decimal("105"),
+            base_amount=Decimal("1.0"),
+            quote_amount=Decimal("100"),
+        )
+        executor = self.get_executor(config)
+        executor.stop = MagicMock()
+
+        result = executor._validate_and_normalize_connector("unknown")
+
+        self.assertIsNone(result)
+        self.assertEqual(executor.close_type, CloseType.FAILED)
+        executor.stop.assert_called_once()
+
+    @patch('hummingbot.strategy_v2.executors.lp_executor.lp_executor.GATEWAY_CONNECTORS', {'meteora/clmm'})
+    def test_validate_connector_success_full_name(self):
+        """Test connector validation succeeds with full name"""
+        executor = self.get_executor()
+
+        result = executor._validate_and_normalize_connector("meteora/clmm")
+
+        self.assertEqual(result, "meteora/clmm")
+
+    @patch('hummingbot.strategy_v2.executors.lp_executor.lp_executor.GATEWAY_CONNECTORS', {'meteora/clmm'})
+    def test_validate_connector_success_base_name(self):
+        """Test connector validation auto-appends /clmm"""
+        executor = self.get_executor()
+
+        result = executor._validate_and_normalize_connector("meteora")
+
+        self.assertEqual(result, "meteora/clmm")
+
+    async def test_on_start_resolve_trading_pair(self):
+        """Test on_start resolves trading pair from pool address"""
+        config = LPExecutorConfig(
+            id="test-lp-1",
+            timestamp=1234567890,
+            connector_name="meteora/clmm",
+            trading_pair="",  # Empty - should be resolved
+            pool_address="pool123",
+            lower_price=Decimal("95"),
+            upper_price=Decimal("105"),
+            base_amount=Decimal("1.0"),
+            quote_amount=Decimal("100"),
+        )
+        executor = self.get_executor(config)
+
+        connector = self.strategy.connectors["meteora/clmm"]
+        connector.resolve_trading_pair_from_pool = AsyncMock(return_value={"trading_pair": "SOL-USDC"})
+
+        with patch('hummingbot.strategy_v2.executors.lp_executor.lp_executor.GATEWAY_CONNECTORS', {'meteora/clmm'}):
+            await executor.on_start()
+
+        self.assertEqual(executor.config.trading_pair, "SOL-USDC")
+
+    async def test_on_start_resolve_trading_pair_failure(self):
+        """Test on_start fails when trading pair resolution fails"""
+        config = LPExecutorConfig(
+            id="test-lp-1",
+            timestamp=1234567890,
+            connector_name="meteora/clmm",
+            trading_pair="",  # Empty - should be resolved
+            pool_address="pool123",
+            lower_price=Decimal("95"),
+            upper_price=Decimal("105"),
+            base_amount=Decimal("1.0"),
+            quote_amount=Decimal("100"),
+        )
+        executor = self.get_executor(config)
+        executor.stop = MagicMock()
+
+        connector = self.strategy.connectors["meteora/clmm"]
+        connector.resolve_trading_pair_from_pool = AsyncMock(return_value=None)
+
+        with patch('hummingbot.strategy_v2.executors.lp_executor.lp_executor.GATEWAY_CONNECTORS', {'meteora/clmm'}):
+            await executor.on_start()
+
+        self.assertEqual(executor.close_type, CloseType.FAILED)
+        executor.stop.assert_called_once()
+
+    async def test_on_start_connector_normalization(self):
+        """Test on_start normalizes connector name"""
+        config = LPExecutorConfig(
+            id="test-lp-1",
+            timestamp=1234567890,
+            connector_name="meteora",  # Base name only
+            trading_pair="SOL-USDC",
+            pool_address="pool123",
+            lower_price=Decimal("95"),
+            upper_price=Decimal("105"),
+            base_amount=Decimal("1.0"),
+            quote_amount=Decimal("100"),
+        )
+        executor = self.get_executor(config)
+
+        with patch('hummingbot.strategy_v2.executors.lp_executor.lp_executor.GATEWAY_CONNECTORS', {'meteora/clmm'}):
+            await executor.on_start()
+
+        self.assertEqual(executor.config.connector_name, "meteora/clmm")
