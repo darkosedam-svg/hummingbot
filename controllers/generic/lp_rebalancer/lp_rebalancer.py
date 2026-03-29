@@ -240,14 +240,24 @@ class LPRebalancer(ControllerBase):
 
         Simply checks balance vs required amounts and swaps deficit + buffer if insufficient.
         Works for both positive offset (out-of-range) and negative offset (in-range) positions.
+
+        For rebalances, includes tokens from just-closed position in available balance
+        since wallet balance may not be updated yet.
         """
         if not self.config.autoswap:
             return None
 
+        # Capture closed position amounts BEFORE _calculate_amounts clears them
+        closed_base = self._last_closed_base_amount or Decimal("0")
+        closed_quote = self._last_closed_quote_amount or Decimal("0")
+        closed_base_fee = self._last_closed_base_fee or Decimal("0")
+        closed_quote_fee = self._last_closed_quote_fee or Decimal("0")
+
         # Calculate required amounts (handles negative offset internally)
+        # Note: This will clear _last_closed_* amounts
         base_amt, quote_amt = self._calculate_amounts(side, current_price)
 
-        # Get current balances
+        # Get current wallet balances
         try:
             base_balance = self.market_data_provider.get_balance(
                 self.config.connector_name, self._base_token
@@ -258,6 +268,17 @@ class LPRebalancer(ControllerBase):
         except Exception as e:
             self.logger().warning(f"Could not fetch balances for autoswap check: {e}")
             return None
+
+        # For rebalances, add closed position amounts to available balance
+        # (wallet balance may not be updated yet after position close)
+        if closed_base > 0 or closed_quote > 0:
+            base_balance += closed_base + closed_base_fee
+            quote_balance += closed_quote + closed_quote_fee
+            self.logger().info(
+                f"Autoswap: including closed position amounts in balance: "
+                f"+{closed_base + closed_base_fee:.6f} {self._base_token}, "
+                f"+{closed_quote + closed_quote_fee:.6f} {self._quote_token}"
+            )
 
         # Calculate deficit from raw amounts
         base_deficit = base_amt - base_balance
@@ -506,6 +527,13 @@ class LPRebalancer(ControllerBase):
             ))
             self._initial_position_created = True
             self._pending_balance_update = True
+
+            # Clear closed position amounts after LP position is created
+            self._last_closed_base_amount = None
+            self._last_closed_quote_amount = None
+            self._last_closed_base_fee = None
+            self._last_closed_quote_fee = None
+
             return actions
 
         # Trigger balance update after position is created
@@ -670,65 +698,65 @@ class LPRebalancer(ControllerBase):
 
     def _calculate_amounts(self, side: int, current_price: Decimal) -> tuple:
         """
-        Calculate base and quote amounts based on side and total_amount_quote.
+        Calculate base and quote amounts based on side, offset, and total_amount_quote.
 
-        For rebalances, clamps to the actual amounts returned from the closed position
-        to avoid order failures when balance is less than configured total (due to
-        impermanent loss, fees, or price movement).
+        Allocation logic:
+        - Side 0 (BOTH): split 50/50
+        - Side 1/2 with offset >= 0 (out-of-range): 100% single-sided
+        - Side 1/2 with offset < 0 (in-range): proportional split based on price position
 
-        Side 0 (BOTH): split 50/50
-        Side 1 (BUY): all quote - clamp to closed position's quote + quote_fee
-        Side 2 (SELL): all base - clamp to closed position's base + base_fee
+        For in-range positions, the split is calculated based on where current price
+        sits in the range. This mirrors CLMM behavior where both tokens are needed
+        when price is within bounds.
+
+        Note: No clamping is done here - autoswap handles any token deficits.
         """
         total = self.config.total_amount_quote
-
-        # For rebalances, clamp to actual amounts from closed position
-        # Check if we have captured amounts (indicates this is a rebalance)
-        has_closed_amounts = (self._last_closed_base_amount is not None or
-                              self._last_closed_quote_amount is not None)
-        if has_closed_amounts:
-            if side == 1:  # BUY - needs quote token
-                if self._last_closed_quote_amount is not None:
-                    # Total available = position amount + fees earned
-                    available_quote = self._last_closed_quote_amount
-                    if self._last_closed_quote_fee:
-                        available_quote += self._last_closed_quote_fee
-                    if available_quote < total:
-                        self.logger().info(
-                            f"Clamping quote amount from {total} to {available_quote} {self._quote_token} "
-                            f"(closed position returned {self._last_closed_quote_amount} + {self._last_closed_quote_fee} fees)"
-                        )
-                        total = available_quote
-            elif side == 2:  # SELL - needs base token
-                if self._last_closed_base_amount is not None:
-                    # Total available = position amount + fees earned
-                    available_base = self._last_closed_base_amount
-                    if self._last_closed_base_fee:
-                        available_base += self._last_closed_base_fee
-                    available_as_quote = available_base * current_price
-                    if available_as_quote < total:
-                        self.logger().info(
-                            f"Clamping total from {total} to {available_as_quote:.4f} "
-                            f"{self._quote_token} (closed: {self._last_closed_base_amount} + "
-                            f"{self._last_closed_base_fee} fees {self._base_token})"
-                        )
-                        total = available_as_quote
-
-            # Clear the cached amounts after use
-            self._last_closed_base_amount = None
-            self._last_closed_quote_amount = None
-            self._last_closed_base_fee = None
-            self._last_closed_quote_fee = None
+        offset = self.config.position_offset_pct
 
         if side == 0:  # BOTH
             quote_amt = total / Decimal("2")
             base_amt = quote_amt / current_price
-        elif side == 1:  # BUY
-            base_amt = Decimal("0")
-            quote_amt = total
-        else:  # SELL
-            base_amt = total / current_price
-            quote_amt = Decimal("0")
+        elif offset >= 0:
+            # Out-of-range: single-sided allocation
+            if side == 1:  # BUY - all quote
+                base_amt = Decimal("0")
+                quote_amt = total
+            else:  # SELL - all base
+                base_amt = total / current_price
+                quote_amt = Decimal("0")
+        else:
+            # In-range (offset < 0): proportional split based on price position in range
+            # Calculate bounds to determine where price sits
+            lower_price, upper_price = self._calculate_price_bounds(side, current_price)
+            price_range = upper_price - lower_price
+
+            if price_range <= 0 or current_price <= lower_price:
+                # At or below lower bound - all quote for BUY, all base for SELL
+                if side == 1:
+                    base_amt = Decimal("0")
+                    quote_amt = total
+                else:
+                    base_amt = total / current_price
+                    quote_amt = Decimal("0")
+            elif current_price >= upper_price:
+                # At or above upper bound - all base for SELL, all quote for BUY
+                if side == 2:
+                    base_amt = total / current_price
+                    quote_amt = Decimal("0")
+                else:
+                    base_amt = Decimal("0")
+                    quote_amt = total
+            else:
+                # Price is in range - calculate proportional split
+                # price_ratio: 0 at lower_price, 1 at upper_price
+                price_ratio = (current_price - lower_price) / price_range
+                # As price goes up, more of the position is in quote, less in base
+                quote_pct = price_ratio
+                base_pct = Decimal("1") - price_ratio
+
+                quote_amt = total * quote_pct
+                base_amt = (total * base_pct) / current_price
 
         return base_amt, quote_amt
 
@@ -1076,24 +1104,36 @@ class LPRebalancer(ControllerBase):
 
         closed = [e for e in self.executors_info if e.is_done]
 
-        # Count closed by side
-        both_count = len([e for e in closed if getattr(e.config, "side", None) == 0])
-        buy_count = len([e for e in closed if getattr(e.config, "side", None) == 1])
-        sell_count = len([e for e in closed if getattr(e.config, "side", None) == 2])
+        # Separate LP positions from swaps
+        closed_lp = [e for e in closed if getattr(e.config, "type", None) == "lp_executor"]
+        closed_swaps = [e for e in closed if getattr(e.config, "type", None) == "swap_executor"]
 
-        # Calculate fees from closed positions
+        # Count LP positions by side
+        both_count = len([e for e in closed_lp if getattr(e.config, "side", None) == 0])
+        buy_count = len([e for e in closed_lp if getattr(e.config, "side", None) == 1])
+        sell_count = len([e for e in closed_lp if getattr(e.config, "side", None) == 2])
+
+        # Calculate fees from closed LP positions
         total_fees_base = Decimal("0")
         total_fees_quote = Decimal("0")
 
-        for e in closed:
+        for e in closed_lp:
             total_fees_base += Decimal(str(e.custom_info.get("base_fee", 0)))
             total_fees_quote += Decimal(str(e.custom_info.get("quote_fee", 0)))
 
         pool_price = self._pool_price or Decimal("0")
         total_fees_value = total_fees_base * pool_price + total_fees_quote
 
-        line = f"| Closed: {len(closed)} (both:{both_count} buy:{buy_count} sell:{sell_count})"
+        line = f"| Closed Positions: {len(closed_lp)} (both:{both_count} buy:{buy_count} sell:{sell_count})"
         status.append(line + " " * (box_width - len(line) + 1) + "|")
+
+        # Show swaps count if any
+        if closed_swaps:
+            swap_buy = len([e for e in closed_swaps if e.custom_info.get("side") == "BUY"])
+            swap_sell = len([e for e in closed_swaps if e.custom_info.get("side") == "SELL"])
+            line = f"| Swaps Executed: {len(closed_swaps)} (buy:{swap_buy} sell:{swap_sell})"
+            status.append(line + " " * (box_width - len(line) + 1) + "|")
+
         fb = float(total_fees_base)
         fq = float(total_fees_quote)
         fv = float(total_fees_value)
