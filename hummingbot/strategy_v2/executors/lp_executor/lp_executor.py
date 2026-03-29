@@ -45,7 +45,6 @@ class LPExecutor(ExecutorBase):
         strategy: StrategyV2Base,
         config: LPExecutorConfig,
         update_interval: float = 1.0,
-        max_retries: int = 10,
     ):
         # Extract connector names from config for ExecutorBase
         connectors = [config.connector_name]
@@ -54,7 +53,6 @@ class LPExecutor(ExecutorBase):
         self.lp_position_state = LPExecutorState()
         self._pool_info: Optional[Union[CLMMPoolInfo, AMMPoolInfo]] = None
         self._current_price: Optional[Decimal] = None  # Updated from pool_info or position_info
-        self._max_retries = max_retries  # Passed to connector for retry logic
 
     def _validate_and_normalize_connector(self, connector_name: str) -> Optional[str]:
         """
@@ -301,7 +299,6 @@ class LPExecutor(ExecutorBase):
                 quote_token_amount=float(self.config.quote_amount),
                 pool_address=self.config.pool_address,
                 extra_params=self.config.extra_params,
-                max_retries=self._max_retries,
             )
             # Note: If operation fails after all retries, connector re-raises the exception
             # so it will be caught by the except block below
@@ -434,15 +431,8 @@ class LPExecutor(ExecutorBase):
         Shift position bounds when price moved into range during creation.
         Keeps the same width, shifts by actual price difference to get out of range.
         """
-        # Fetch current pool price with retry (may fail due to rate limits)
-        for attempt in range(self._max_retries):
-            await self.update_pool_info()
-            if self._current_price:
-                break
-            if attempt < self._max_retries - 1:
-                self.logger().warning(f"Pool price fetch failed, retry {attempt + 1}/{self._max_retries}...")
-                await asyncio.sleep(1)
-
+        # Fetch current pool price
+        await self.update_pool_info()
         if not self._current_price:
             self.logger().warning("Cannot shift bounds - pool price unavailable after retries")
             return
@@ -533,7 +523,6 @@ class LPExecutor(ExecutorBase):
                 order_id=order_id,
                 trading_pair=self.config.trading_pair,
                 position_address=self.lp_position_state.position_address,
-                max_retries=self._max_retries,
             )
             # Note: If operation fails after all retries, connector re-raises the exception
             # so it will be caught by the except block below

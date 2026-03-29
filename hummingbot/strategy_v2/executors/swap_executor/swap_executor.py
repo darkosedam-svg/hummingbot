@@ -68,7 +68,6 @@ class SwapExecutor(ExecutorBase):
         strategy: StrategyV2Base,
         config: SwapExecutorConfig,
         update_interval: float = 1.0,
-        max_retries: int = 10,
     ):
         """
         Initialize SwapExecutor.
@@ -77,7 +76,6 @@ class SwapExecutor(ExecutorBase):
             strategy: The strategy instance
             config: SwapExecutorConfig with swap parameters
             update_interval: Interval between control_task calls
-            max_retries: Maximum retries for transaction timeout errors
         """
         # Parse network to get chain
         self._chain, self._network_name = self.parse_network(config.network)
@@ -92,7 +90,6 @@ class SwapExecutor(ExecutorBase):
         self._exchange_order_id: Optional[str] = None  # Transaction hash/signature
         self._order_id: Optional[str] = None  # Internal order ID from connector
         self._selected_provider: Optional[str] = None  # Provider used for multi-provider comparison
-        self._max_retries = max_retries  # Passed to connector for retry logic
 
     def _get_connector(self) -> Optional[GatewaySwap]:
         """Get the connector for this swap."""
@@ -321,7 +318,7 @@ class SwapExecutor(ExecutorBase):
             except Exception as e:
                 self.logger().debug(f"Could not get quote price: {e}")
 
-            # Place the order through the connector
+            # Place the order through the connector (connector handles retries internally)
             self._order_id = connector.place_order(
                 is_buy=is_buy,
                 trading_pair=self.config.trading_pair,
@@ -329,7 +326,6 @@ class SwapExecutor(ExecutorBase):
                 price=price,
                 pool_address=selected_pool_address,
                 slippage_pct=self.config.slippage_pct,
-                max_retries=self._max_retries,
             )
 
             self.logger().info(f"Swap order placed: {self._order_id}")

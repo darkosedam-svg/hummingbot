@@ -65,13 +65,6 @@ class TestLPExecutor(IsolatedAsyncioWrapperTestCase, LoggerMixinForTest):
         self.assertEqual(executor.config.trading_pair, "SOL-USDC")
         self.assertEqual(executor.lp_position_state.state, LPExecutorStates.NOT_ACTIVE)
         self.assertIsNone(executor._pool_info)
-        self.assertEqual(executor._max_retries, 10)  # Passed to connector for retry logic
-
-    def test_executor_custom_max_retries(self):
-        """Test executor with custom max_retries"""
-        config = self.get_default_config()
-        executor = LPExecutor(self.strategy, config, self.update_interval, max_retries=5)
-        self.assertEqual(executor._max_retries, 5)
 
     def test_logger(self):
         """Test logger returns properly"""
