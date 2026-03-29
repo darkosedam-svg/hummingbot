@@ -12,7 +12,7 @@ from hummingbot.connector.gateway.gateway_lp import (
 from hummingbot.core.data_type.common import TradeType
 
 
-class GatewayLpTest(unittest.TestCase):
+class GatewayLpTest(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         self.client_config_map = MagicMock()
         self.connector = GatewayLp(
