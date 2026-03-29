@@ -45,6 +45,7 @@ NON_RETRYABLE_ERROR_CODES = {
     "INSUFFICIENT_BALANCE",   # Not enough funds
     "SLIPPAGE_EXCEEDED",      # Price moved beyond tolerance
     "INVALID_PARAMS",         # Bad request parameters
+    "NO_ROUTE_FOUND",         # No swap route available (can retry with flipped direction)
 }
 
 # The only retryable error code

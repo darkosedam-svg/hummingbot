@@ -142,6 +142,7 @@ rebalance_threshold_pct: '0.1'         # Price must be this % beyond bounds befo
 # Auto-swap feature
 autoswap: false                        # Auto-swap tokens if balance insufficient
 swap_buffer_pct: '0.01'                # Extra % to swap for slippage (0.01 = 0.01%)
+swap_provider: 'jupiter/router'        # Required if autoswap=true
 
 # Optional
 strategy_type: 0                       # Connector-specific (Meteora strategy type)
@@ -164,6 +165,7 @@ strategy_type: 0                       # Connector-specific (Meteora strategy ty
 | `rebalance_threshold_pct` | decimal | 0.1 | Price must be this % beyond position bounds before rebalance timer starts (0.1 = 0.1%, 2 = 2%) |
 | `autoswap` | bool | false | Automatically swap tokens if balance is insufficient for position |
 | `swap_buffer_pct` | decimal | 0.01 | Extra % to swap beyond deficit to account for slippage (0.01 = 0.01%) |
+| `swap_provider` | string | null | Swap connector for autoswap (e.g., 'jupiter/router'). **Required if autoswap=true** |
 
 ### Price Limits Visualization
 
@@ -284,8 +286,9 @@ The autoswap feature automatically swaps tokens when your balance is insufficien
 ### Enabling Autoswap
 
 ```yaml
-autoswap: true              # Enable automatic token swapping
-swap_buffer_pct: '0.01'     # Swap 0.01% extra for slippage buffer
+autoswap: true                   # Enable automatic token swapping
+swap_provider: 'jupiter/router'  # Required: swap connector to use
+swap_buffer_pct: '0.01'          # Swap 0.01% extra for slippage buffer
 ```
 
 ### When Autoswap Triggers

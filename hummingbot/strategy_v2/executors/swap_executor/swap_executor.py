@@ -10,6 +10,7 @@ from decimal import Decimal
 from typing import Dict, List, Optional, Union
 
 from hummingbot.connector.connector_base import ConnectorBase
+from hummingbot.connector.gateway.gateway_base import extract_error_code
 from hummingbot.connector.gateway.gateway_swap import GatewaySwap
 from hummingbot.core.data_type.common import TradeType
 from hummingbot.core.data_type.in_flight_order import OrderState
@@ -315,6 +316,11 @@ class SwapExecutor(ExecutorBase):
         gateway = GatewayHttpClient.get_instance()
         base, quote = self.config.trading_pair.split("-")
         amount = self.config.amount
+        side = self.config.side
+        trading_pair = self.config.trading_pair
+
+        # Track if we're using flipped direction
+        is_flipped = False
 
         try:
             # Determine swap providers for quote comparison
@@ -354,31 +360,84 @@ class SwapExecutor(ExecutorBase):
                 )
 
             self.logger().info(
-                f"Executing swap: {self.config.side.name} {amount} {base} "
+                f"Executing swap: {side.name} {amount} {base} "
                 f"on {self.config.connector_name}"
             )
 
             # Use connector's place_order method
             # This handles order tracking, events, and retry logic
-            is_buy = self.config.side == TradeType.BUY
+            is_buy = side == TradeType.BUY
 
             # Get a price estimate for the order (connector will use it for tracking)
+            # This also serves as a route check - will fail with NO_ROUTE_FOUND if no route
             price = Decimal("0")
             try:
                 price = await connector.get_quote_price(
-                    self.config.trading_pair,
+                    trading_pair,
                     is_buy,
                     amount,
                     self.config.slippage_pct,
                     selected_pool_address
                 ) or Decimal("0")
             except Exception as e:
-                self.logger().debug(f"Could not get quote price: {e}")
+                error_str = str(e)
+                error_code = extract_error_code(error_str)
+
+                # Check for NO_ROUTE_FOUND - can retry with flipped direction
+                if error_code == "NO_ROUTE_FOUND" or "No route" in error_str or "No routes" in error_str:
+                    self.logger().warning(
+                        f"No route found for {side.name} on {trading_pair}. "
+                        "Retrying with flipped direction (ExactIn instead of ExactOut)..."
+                    )
+
+                    # Flip direction: BUY -> SELL on flipped pair, SELL -> BUY on flipped pair
+                    flipped_pair = f"{quote}-{base}"
+                    flipped_side = TradeType.SELL if side == TradeType.BUY else TradeType.BUY
+                    flipped_is_buy = flipped_side == TradeType.BUY
+
+                    # Get price for flipped direction
+                    try:
+                        flipped_price = await connector.get_quote_price(
+                            flipped_pair,
+                            flipped_is_buy,
+                            amount,  # Use same amount initially to get price
+                            self.config.slippage_pct,
+                            selected_pool_address
+                        ) or Decimal("0")
+
+                        if flipped_price > 0:
+                            # Calculate flipped amount
+                            # For BUY X base that failed -> SELL (X * price) quote on flipped pair
+                            # For SELL X base that failed -> BUY (X * price) quote on flipped pair
+                            flipped_amount = amount * flipped_price * Decimal("1.02")  # 2% buffer
+
+                            self.logger().info(
+                                f"Flipping to: {flipped_side.name} {flipped_amount:.6f} on {flipped_pair}"
+                            )
+
+                            # Update variables for the swap
+                            trading_pair = flipped_pair
+                            base, quote = quote, base  # Swap base and quote
+                            amount = flipped_amount
+                            side = flipped_side
+                            is_buy = flipped_is_buy
+                            price = flipped_price
+                            is_flipped = True
+                        else:
+                            self.logger().error("Could not get price for flipped direction")
+                            self._state = SwapExecutorStates.FAILED
+                            return
+                    except Exception as flip_e:
+                        self.logger().error(f"Flipped direction also failed: {flip_e}")
+                        self._state = SwapExecutorStates.FAILED
+                        return
+                else:
+                    self.logger().debug(f"Could not get quote price: {e}")
 
             # Place the order through the connector (connector handles retries internally)
             self._order_id = connector.place_order(
                 is_buy=is_buy,
-                trading_pair=self.config.trading_pair,
+                trading_pair=trading_pair,
                 amount=amount,
                 price=price,
                 pool_address=selected_pool_address,
@@ -386,7 +445,8 @@ class SwapExecutor(ExecutorBase):
                 max_retries=self._max_retries,
             )
 
-            self.logger().info(f"Swap order placed: {self._order_id}")
+            flip_info = " (flipped direction)" if is_flipped else ""
+            self.logger().info(f"Swap order placed: {self._order_id}{flip_info}")
 
         except Exception as e:
             self.logger().error(f"Failed to execute swap: {e}", exc_info=True)

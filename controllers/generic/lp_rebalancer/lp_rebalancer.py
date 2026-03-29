@@ -112,6 +112,9 @@ class LPRebalancerConfig(ControllerConfigBase):
                     f"For in-range positions, |position_offset_pct| ({abs(self.position_offset_pct)}) "
                     f"must not exceed position_width_pct ({self.position_width_pct})"
                 )
+        # swap_provider is required when autoswap is enabled
+        if self.autoswap and not self.swap_provider:
+            raise ValueError("swap_provider is required when autoswap=True")
         return self
 
     def update_markets(self, markets: MarketDict) -> MarketDict:
@@ -247,14 +250,14 @@ class LPRebalancer(ControllerBase):
         if not self.config.autoswap:
             return None
 
-        # Capture closed position amounts BEFORE _calculate_amounts clears them
+        # Capture closed position amounts BEFORE creating LP position
+        # (they get cleared after position creation in determine_executor_actions)
         closed_base = self._last_closed_base_amount or Decimal("0")
         closed_quote = self._last_closed_quote_amount or Decimal("0")
         closed_base_fee = self._last_closed_base_fee or Decimal("0")
         closed_quote_fee = self._last_closed_quote_fee or Decimal("0")
 
         # Calculate required amounts (handles negative offset internally)
-        # Note: This will clear _last_closed_* amounts
         base_amt, quote_amt = self._calculate_amounts(side, current_price)
 
         # Get current wallet balances
@@ -594,7 +597,7 @@ class LPRebalancer(ControllerBase):
             # Don't log repeatedly - this is checked every tick
             return None
 
-        # Step 4: Initiate rebalance
+        # Step 3: Initiate rebalance
         self._pending_rebalance = True
         self._pending_rebalance_side = new_side
         self.logger().info(
