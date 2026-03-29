@@ -711,33 +711,11 @@ class LPRebalancer(ControllerBase):
             quote_amt = total / Decimal("2")
             base_amt = quote_amt / current_price
         elif side == 1:  # BUY
-            # Check if position will be in-range (negative offset)
-            if self.config.position_offset_pct < 0:
-                # In-range: need both tokens
-                # in_range_pct = how much of the position overlaps with current price
-                # e.g., offset=-0.1, width=0.3 → 0.1/0.3 = 33% in-range
-                in_range_pct = abs(self.config.position_offset_pct) / self.config.position_width_pct
-                # For BUY: in-range portion needs base, out-of-range portion needs quote
-                base_amt = (total * in_range_pct) / current_price
-                quote_amt = total * (Decimal("1") - in_range_pct)
-            else:
-                # Out-of-range: only need quote
-                base_amt = Decimal("0")
-                quote_amt = total
+            base_amt = Decimal("0")
+            quote_amt = total
         else:  # SELL
-            # Check if position will be in-range (negative offset)
-            if self.config.position_offset_pct < 0:
-                # In-range: need both tokens
-                # in_range_pct = how much of the position overlaps with current price
-                # e.g., offset=-0.1, width=0.3 → 0.1/0.3 = 33% in-range
-                in_range_pct = abs(self.config.position_offset_pct) / self.config.position_width_pct
-                # For SELL: in-range portion needs quote, out-of-range portion needs base
-                quote_amt = total * in_range_pct
-                base_amt = (total * (Decimal("1") - in_range_pct)) / current_price
-            else:
-                # Out-of-range: only need base
-                base_amt = total / current_price
-                quote_amt = Decimal("0")
+            base_amt = total / current_price
+            quote_amt = Decimal("0")
 
         return base_amt, quote_amt
 
