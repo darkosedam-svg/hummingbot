@@ -433,12 +433,11 @@ class LPRebalancer(ControllerBase):
         if executor is None:
             if not self.is_tracked_executor_terminated():
                 tracked = self.get_tracked_executor()
-                self.logger().info(
+                self.logger().debug(
                     f"Waiting for executor {self._current_executor_id} to terminate "
                     f"(status: {tracked.status if tracked else 'not found'})"
                 )
                 return actions
-            self.logger().info(f"No active executor, autoswap={self.config.autoswap}, pool_price={self._pool_price}")
 
             # Previous executor terminated - capture final amounts for rebalance sizing
             terminated_executor = self.get_tracked_executor()
