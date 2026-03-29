@@ -159,7 +159,9 @@ class GatewaySwap(GatewayBase):
         quote_id = kwargs.get("quote_id")
         pool_address = kwargs.get("pool_address")
         slippage_pct = kwargs.get("slippage_pct")
-        max_retries = kwargs.get("max_retries", 10)
+        # Default to 3 retries at connector level since executors may have their own retry logic
+        # SwapExecutor explicitly passes max_retries; OrderExecutor uses default + its own retries
+        max_retries = kwargs.get("max_retries", 3)
 
         async def execute_gateway_swap() -> Dict[str, Any]:
             if quote_id:
