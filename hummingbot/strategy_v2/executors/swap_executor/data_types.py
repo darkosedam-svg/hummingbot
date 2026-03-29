@@ -34,6 +34,10 @@ class SwapExecutorConfig(ExecutorConfigBase):
     network: str
     trading_pair: str
 
+    # Connector to use for the swap (e.g., "jupiter/router", "meteora/clmm")
+    # This connector handles order tracking, events, and retry logic
+    connector_name: str
+
     # Trade parameters
     side: TradeType        # BUY or SELL
     amount: Decimal        # Base token amount to swap
@@ -41,10 +45,10 @@ class SwapExecutorConfig(ExecutorConfigBase):
     # Optional parameters
     slippage_pct: Optional[Decimal] = None  # Override connector default slippage
 
-    # Multi-provider quote comparison
+    # Multi-provider quote comparison (optional)
     # If set, fetches quotes from all providers and executes with best price
     # Example: ["jupiter/router", "meteora/clmm", "orca/clmm"]
-    # If not set, uses default swap provider for the chain (e.g., jupiter/router for solana)
+    # The connector_name is always included in quote comparison
     swap_providers: Optional[List[str]] = None
 
     model_config = ConfigDict(arbitrary_types_allowed=True)

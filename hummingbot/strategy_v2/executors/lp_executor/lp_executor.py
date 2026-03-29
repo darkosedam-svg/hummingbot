@@ -12,13 +12,12 @@ from hummingbot.core.rate_oracle.rate_oracle import RateOracle
 from hummingbot.logger import HummingbotLogger
 from hummingbot.strategy.strategy_v2_base import StrategyV2Base
 from hummingbot.strategy_v2.executors.executor_base import ExecutorBase
-from hummingbot.strategy_v2.executors.gateway_retry import GatewayRetryMixin
 from hummingbot.strategy_v2.executors.lp_executor.data_types import LPExecutorConfig, LPExecutorState, LPExecutorStates
 from hummingbot.strategy_v2.models.base import RunnableStatus
 from hummingbot.strategy_v2.models.executors import CloseType, TrackedOrder
 
 
-class LPExecutor(ExecutorBase, GatewayRetryMixin):
+class LPExecutor(ExecutorBase):
     """
     Executor for a single LP position lifecycle.
 
@@ -51,12 +50,11 @@ class LPExecutor(ExecutorBase, GatewayRetryMixin):
         # Extract connector names from config for ExecutorBase
         connectors = [config.connector_name]
         super().__init__(strategy, connectors, config, update_interval)
-        self.init_retry_state(max_retries)  # Initialize retry mixin
         self.config: LPExecutorConfig = config
         self.lp_position_state = LPExecutorState()
         self._pool_info: Optional[Union[CLMMPoolInfo, AMMPoolInfo]] = None
         self._current_price: Optional[Decimal] = None  # Updated from pool_info or position_info
-        self._last_attempted_signature: Optional[str] = None  # Track for retry logging
+        self._max_retries = max_retries  # Passed to connector for retry logic
 
     def _validate_and_normalize_connector(self, connector_name: str) -> Optional[str]:
         """
@@ -170,20 +168,16 @@ class LPExecutor(ExecutorBase, GatewayRetryMixin):
                 await self._create_position()
 
             case LPExecutorStates.OPENING:
-                # Position creation in progress or retrying after failure
-                if self._max_retries_reached:
-                    # Transition to FAILED state - requires manual intervention
-                    self.lp_position_state.state = LPExecutorStates.FAILED
-                else:
-                    await self._create_position()
+                # Position creation in progress - connector handles retry
+                # If we're still in OPENING state, the previous attempt failed
+                # and we should retry (connector will handle max retries)
+                await self._create_position()
 
             case LPExecutorStates.CLOSING:
-                # Position close in progress or retrying after failure
-                if self._max_retries_reached:
-                    # Transition to FAILED state - requires manual intervention
-                    self.lp_position_state.state = LPExecutorStates.FAILED
-                else:
-                    await self._close_position()
+                # Position close in progress - connector handles retry
+                # If we're still in CLOSING state, the previous attempt failed
+                # and we should retry (connector will handle max retries)
+                await self._close_position()
 
             case LPExecutorStates.FAILED:
                 # Max retries reached - stop executor with failure
@@ -294,7 +288,7 @@ class LPExecutor(ExecutorBase, GatewayRetryMixin):
         self.lp_position_state.active_open_order = TrackedOrder(order_id=order_id)
 
         try:
-            # Directly await the async operation instead of fire-and-forget
+            # Directly await the async operation - connector handles retry for timeouts
             self.logger().info(f"Calling gateway to open position with order_id={order_id}")
             signature = await connector._clmm_add_liquidity(
                 trade_type=TradeType.RANGE,
@@ -307,9 +301,10 @@ class LPExecutor(ExecutorBase, GatewayRetryMixin):
                 quote_token_amount=float(self.config.quote_amount),
                 pool_address=self.config.pool_address,
                 extra_params=self.config.extra_params,
+                max_retries=self._max_retries,
             )
-            # Note: If operation fails, connector now re-raises the exception
-            # so it will be caught by the except block below with the actual error
+            # Note: If operation fails after all retries, connector re-raises the exception
+            # so it will be caught by the except block below
 
             self.logger().info(f"Gateway returned signature={signature}")
 
@@ -320,7 +315,7 @@ class LPExecutor(ExecutorBase, GatewayRetryMixin):
 
             if not position_address:
                 self.logger().error(f"No position_address in metadata: {metadata}")
-                await self._handle_create_failure(ValueError("Position creation failed - no position address in response"))
+                self._handle_create_failure(ValueError("Position creation failed - no position address in response"))
                 return
 
             # Store position address, rent, and tx_fee from transaction response
@@ -328,9 +323,8 @@ class LPExecutor(ExecutorBase, GatewayRetryMixin):
             self.lp_position_state.position_rent = metadata.get("position_rent", Decimal("0"))
             self.lp_position_state.tx_fee = metadata.get("tx_fee", Decimal("0"))
 
-            # Position is created - clear open order and reset retries
+            # Position is created - clear open order
             self.lp_position_state.active_open_order = None
-            self.reset_retry_state()
 
             # Clean up connector metadata
             if order_id in connector._lp_orders_metadata:
@@ -406,17 +400,15 @@ class LPExecutor(ExecutorBase, GatewayRetryMixin):
             self.lp_position_state.update_state(current_price, self._strategy.current_timestamp)
 
         except Exception as e:
-            # Try to get signature from connector metadata (gateway may have stored it before timeout)
-            sig = None
-            if connector:
-                metadata = connector._lp_orders_metadata.get(order_id, {})
-                sig = metadata.get("signature")
-            await self._handle_create_failure(e, signature=sig)
+            self._handle_create_failure(e)
 
-    async def _handle_create_failure(self, error: Exception, signature: Optional[str] = None):
-        """Handle position creation failure with retry logic."""
-        from hummingbot.strategy_v2.executors.gateway_retry import RetryAction
+    def _handle_create_failure(self, error: Exception):
+        """Handle position creation failure.
 
+        Retry logic is handled by the connector. This method handles:
+        - Price moved errors (shift bounds and retry)
+        - Final failures after connector exhausted retries
+        """
         error_str = str(error)
 
         # Check if this is a "price moved" error - position bounds need shifting
@@ -424,25 +416,18 @@ class LPExecutor(ExecutorBase, GatewayRetryMixin):
         is_price_moved = "Price has moved" in error_str or "Position would require" in error_str
 
         if is_price_moved and self.config.side != 0:
-            # Fetch current pool price and shift bounds
-            await self._shift_bounds_for_price_move()
-            # Don't count as retry - this is a recoverable adjustment
+            # Will shift bounds on next control_task iteration
+            self.logger().info("Price moved during position creation - will shift bounds and retry")
             self.lp_position_state.active_open_order = None
+            # Stay in OPENING state - will retry with shifted bounds
+            # Schedule bounds shift
+            asyncio.create_task(self._shift_bounds_for_price_move())
             return
 
-        # Use mixin for standard retry logic
-        action = self.handle_gateway_failure(
-            error=error,
-            operation="LP OPEN",
-            trading_pair=self.config.trading_pair,
-            signature=signature,
-        )
-
+        # Connector exhausted retries or non-retryable error - transition to FAILED
+        self.logger().error(f"Position creation failed: {error}")
         self.lp_position_state.active_open_order = None
-
-        # Handle non-retryable errors - transition to FAILED immediately
-        if action in (RetryAction.FAIL_IMMEDIATE, RetryAction.STOP):
-            self.lp_position_state.state = LPExecutorStates.FAILED
+        self.lp_position_state.state = LPExecutorStates.FAILED
 
     async def _shift_bounds_for_price_move(self):
         """
@@ -542,15 +527,16 @@ class LPExecutor(ExecutorBase, GatewayRetryMixin):
         self.lp_position_state.active_close_order = TrackedOrder(order_id=order_id)
 
         try:
-            # Directly await the async operation
+            # Directly await the async operation - connector handles retry for timeouts
             signature = await connector._clmm_close_position(
                 trade_type=TradeType.RANGE,
                 order_id=order_id,
                 trading_pair=self.config.trading_pair,
                 position_address=self.lp_position_state.position_address,
+                max_retries=self._max_retries,
             )
-            # Note: If operation fails, connector now re-raises the exception
-            # so it will be caught by the except block below with the actual error
+            # Note: If operation fails after all retries, connector re-raises the exception
+            # so it will be caught by the except block below
 
             self.logger().info(f"Position close confirmed, signature={signature}")
 
@@ -607,34 +593,20 @@ class LPExecutor(ExecutorBase, GatewayRetryMixin):
             self.lp_position_state.active_close_order = None
             self.lp_position_state.position_address = None
             self.lp_position_state.state = LPExecutorStates.COMPLETE
-            self.reset_retry_state()
 
         except Exception as e:
-            # Try to get signature from connector metadata (gateway may have stored it before timeout)
-            sig = None
-            if connector:
-                metadata = connector._lp_orders_metadata.get(order_id, {})
-                sig = metadata.get("signature")
-            self._handle_close_failure(e, signature=sig)
+            self._handle_close_failure(e)
 
-    def _handle_close_failure(self, error: Exception, signature: Optional[str] = None):
-        """Handle position close failure with retry logic."""
-        from hummingbot.strategy_v2.executors.gateway_retry import RetryAction
+    def _handle_close_failure(self, error: Exception):
+        """Handle position close failure.
 
-        # Use mixin for standard retry logic
-        action = self.handle_gateway_failure(
-            error=error,
-            operation="LP CLOSE",
-            trading_pair=self.config.trading_pair,
-            signature=signature,
-        )
-
-        # Clear active order
+        Retry logic is handled by the connector. This method handles
+        final failures after connector exhausted retries.
+        """
+        # Connector exhausted retries or non-retryable error - transition to FAILED
+        self.logger().error(f"Position close failed: {error}")
         self.lp_position_state.active_close_order = None
-
-        # Handle non-retryable errors - transition to FAILED immediately
-        if action in (RetryAction.FAIL_IMMEDIATE, RetryAction.STOP):
-            self.lp_position_state.state = LPExecutorStates.FAILED
+        self.lp_position_state.state = LPExecutorStates.FAILED
 
     def _emit_already_closed_event(self):
         """
@@ -808,7 +780,6 @@ class LPExecutor(ExecutorBase, GatewayRetryMixin):
             "position_rent_refunded": float(self.lp_position_state.position_rent_refunded),
             "tx_fee": float(self.lp_position_state.tx_fee),
             "out_of_range_seconds": self.lp_position_state.get_out_of_range_seconds(current_time),
-            "max_retries_reached": self._max_retries_reached,
             # Initial amounts (actual deposited) for inventory tracking; fall back to config if not set
             "initial_base_amount": float(self.lp_position_state.initial_base_amount
                                          if self.lp_position_state.initial_base_amount > 0

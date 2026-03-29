@@ -1,3 +1,4 @@
+import asyncio
 from decimal import Decimal
 from test.isolated_asyncio_wrapper_test_case import IsolatedAsyncioWrapperTestCase
 from test.logger_mixin_for_test import LoggerMixinForTest
@@ -64,9 +65,7 @@ class TestLPExecutor(IsolatedAsyncioWrapperTestCase, LoggerMixinForTest):
         self.assertEqual(executor.config.trading_pair, "SOL-USDC")
         self.assertEqual(executor.lp_position_state.state, LPExecutorStates.NOT_ACTIVE)
         self.assertIsNone(executor._pool_info)
-        self.assertEqual(executor._max_retries, 10)
-        self.assertEqual(executor._current_retries, 0)
-        self.assertFalse(executor._max_retries_reached)
+        self.assertEqual(executor._max_retries, 10)  # Passed to connector for retry logic
 
     def test_executor_custom_max_retries(self):
         """Test executor with custom max_retries"""
@@ -255,7 +254,6 @@ class TestLPExecutor(IsolatedAsyncioWrapperTestCase, LoggerMixinForTest):
         self.assertIsNone(info["current_price"])
         self.assertEqual(info["lower_price"], 0.0)
         self.assertEqual(info["upper_price"], 0.0)
-        self.assertFalse(info["max_retries_reached"])
 
     def test_get_custom_info_with_position(self):
         """Test get_custom_info with position"""
@@ -319,51 +317,45 @@ class TestLPExecutor(IsolatedAsyncioWrapperTestCase, LoggerMixinForTest):
 
         self.assertIsNone(executor._pool_info)
 
-    async def test_handle_create_failure_increment_retries(self):
-        """Test _handle_create_failure increments retry counter"""
+    def test_handle_create_failure_transitions_to_failed(self):
+        """Test _handle_create_failure transitions to FAILED state (retry at connector level)"""
         executor = self.get_executor()
-        executor._current_retries = 0
+        executor.lp_position_state.state = LPExecutorStates.OPENING
+        executor.lp_position_state.active_open_order = MagicMock()
 
-        await executor._handle_create_failure(Exception("Test error"))
+        executor._handle_create_failure(Exception("Test error"))
 
-        self.assertEqual(executor._current_retries, 1)
-        self.assertFalse(executor._max_retries_reached)
+        self.assertEqual(executor.lp_position_state.state, LPExecutorStates.FAILED)
+        self.assertIsNone(executor.lp_position_state.active_open_order)
 
-    async def test_handle_create_failure_max_retries(self):
-        """Test _handle_create_failure sets max_retries_reached"""
+    async def test_handle_create_failure_price_moved_shifts_bounds(self):
+        """Test _handle_create_failure schedules bounds shift for price moved errors"""
+        config = self.get_default_config()
+        config.side = 1  # Non-zero side (directional position)
+        executor = self.get_executor(config)
+        executor.lp_position_state.state = LPExecutorStates.OPENING
+        executor.lp_position_state.active_open_order = MagicMock()
+
+        # Price moved error should trigger bounds shift, not FAILED state
+        with patch.object(executor, '_shift_bounds_for_price_move', new_callable=AsyncMock):
+            executor._handle_create_failure(Exception("Price has moved outside range"))
+            # Give the task a chance to be scheduled
+            await asyncio.sleep(0)
+
+        # Should stay in OPENING state (will retry with shifted bounds)
+        self.assertEqual(executor.lp_position_state.state, LPExecutorStates.OPENING)
+        self.assertIsNone(executor.lp_position_state.active_open_order)
+
+    def test_handle_close_failure_transitions_to_failed(self):
+        """Test _handle_close_failure transitions to FAILED state (retry at connector level)"""
         executor = self.get_executor()
-        executor._current_retries = 9  # Will become 10
-
-        await executor._handle_create_failure(Exception("Test error"))
-
-        self.assertEqual(executor._current_retries, 10)
-        self.assertTrue(executor._max_retries_reached)
-
-    async def test_handle_create_failure_timeout_message(self):
-        """Test _handle_create_failure logs timeout appropriately"""
-        executor = self.get_executor()
-        await executor._handle_create_failure(Exception("TRANSACTION_TIMEOUT: tx not confirmed"))
-        self.assertEqual(executor._current_retries, 1)
-
-    def test_handle_close_failure_increment_retries(self):
-        """Test _handle_close_failure increments retry counter"""
-        executor = self.get_executor()
-        executor._current_retries = 0
+        executor.lp_position_state.state = LPExecutorStates.CLOSING
+        executor.lp_position_state.active_close_order = MagicMock()
 
         executor._handle_close_failure(Exception("Test error"))
 
-        self.assertEqual(executor._current_retries, 1)
-        self.assertFalse(executor._max_retries_reached)
-
-    def test_handle_close_failure_max_retries(self):
-        """Test _handle_close_failure sets max_retries_reached"""
-        executor = self.get_executor()
-        executor._current_retries = 9
-        executor.lp_position_state.position_address = "pos123"
-
-        executor._handle_close_failure(Exception("Test error"))
-
-        self.assertTrue(executor._max_retries_reached)
+        self.assertEqual(executor.lp_position_state.state, LPExecutorStates.FAILED)
+        self.assertIsNone(executor.lp_position_state.active_close_order)
 
     async def test_control_task_not_active_starts_opening(self):
         """Test control_task transitions from NOT_ACTIVE to OPENING"""
@@ -537,11 +529,10 @@ class TestLPExecutor(IsolatedAsyncioWrapperTestCase, LoggerMixinForTest):
         self.assertEqual(executor._current_price, Decimal("99.5"))
 
     async def test_control_task_opening_state_retries(self):
-        """Test control_task calls _create_position when OPENING"""
+        """Test control_task calls _create_position when OPENING (connector handles retry)"""
         executor = self.get_executor()
         executor._status = RunnableStatus.RUNNING
         executor.lp_position_state.state = LPExecutorStates.OPENING
-        executor._max_retries_reached = False
 
         mock_pool_info = MagicMock()
         mock_pool_info.price = 100.0
@@ -552,29 +543,12 @@ class TestLPExecutor(IsolatedAsyncioWrapperTestCase, LoggerMixinForTest):
             await executor.control_task()
             mock_create.assert_called_once()
 
-    async def test_control_task_opening_state_max_retries_reached(self):
-        """Test control_task skips _create_position when max retries reached"""
-        executor = self.get_executor()
-        executor._status = RunnableStatus.RUNNING
-        executor.lp_position_state.state = LPExecutorStates.OPENING
-        executor._max_retries_reached = True
-
-        mock_pool_info = MagicMock()
-        mock_pool_info.price = 100.0
-        connector = self.strategy.connectors["meteora/clmm"]
-        connector.get_pool_info_by_address = AsyncMock(return_value=mock_pool_info)
-
-        with patch.object(executor, '_create_position', new_callable=AsyncMock) as mock_create:
-            await executor.control_task()
-            mock_create.assert_not_called()
-
     async def test_control_task_closing_state_retries(self):
-        """Test control_task calls _close_position when CLOSING"""
+        """Test control_task calls _close_position when CLOSING (connector handles retry)"""
         executor = self.get_executor()
         executor._status = RunnableStatus.RUNNING
         executor.lp_position_state.state = LPExecutorStates.CLOSING
         executor.lp_position_state.position_address = "pos123"
-        executor._max_retries_reached = False
 
         mock_position = MagicMock()
         mock_position.price = 100.0
@@ -584,23 +558,6 @@ class TestLPExecutor(IsolatedAsyncioWrapperTestCase, LoggerMixinForTest):
         with patch.object(executor, '_close_position', new_callable=AsyncMock) as mock_close:
             await executor.control_task()
             mock_close.assert_called_once()
-
-    async def test_control_task_closing_state_max_retries_reached(self):
-        """Test control_task skips _close_position when max retries reached"""
-        executor = self.get_executor()
-        executor._status = RunnableStatus.RUNNING
-        executor.lp_position_state.state = LPExecutorStates.CLOSING
-        executor.lp_position_state.position_address = "pos123"
-        executor._max_retries_reached = True
-
-        mock_position = MagicMock()
-        mock_position.price = 100.0
-        connector = self.strategy.connectors["meteora/clmm"]
-        connector.get_position_info = AsyncMock(return_value=mock_position)
-
-        with patch.object(executor, '_close_position', new_callable=AsyncMock) as mock_close:
-            await executor.control_task()
-            mock_close.assert_not_called()
 
     async def test_control_task_in_range_state(self):
         """Test control_task does nothing when IN_RANGE"""
@@ -662,7 +619,6 @@ class TestLPExecutor(IsolatedAsyncioWrapperTestCase, LoggerMixinForTest):
         self.assertEqual(executor.lp_position_state.position_rent, Decimal("0.002"))
         self.assertEqual(executor.lp_position_state.tx_fee, Decimal("0.0001"))
         self.assertIsNone(executor.lp_position_state.active_open_order)
-        self.assertEqual(executor._current_retries, 0)
         connector._trigger_add_liquidity_event.assert_called_once()
 
     async def test_create_position_no_position_address(self):
@@ -676,11 +632,12 @@ class TestLPExecutor(IsolatedAsyncioWrapperTestCase, LoggerMixinForTest):
 
         await executor._create_position()
 
-        self.assertEqual(executor._current_retries, 1)
+        # Should transition to FAILED state since no position address returned
+        self.assertEqual(executor.lp_position_state.state, LPExecutorStates.FAILED)
         self.assertIsNone(executor.lp_position_state.position_address)
 
     async def test_create_position_exception(self):
-        """Test _create_position handles exception"""
+        """Test _create_position handles exception (connector handles retry internally)"""
         executor = self.get_executor()
         executor.lp_position_state.state = LPExecutorStates.OPENING
 
@@ -690,7 +647,8 @@ class TestLPExecutor(IsolatedAsyncioWrapperTestCase, LoggerMixinForTest):
 
         await executor._create_position()
 
-        self.assertEqual(executor._current_retries, 1)
+        # Should transition to FAILED state when connector raises exception
+        self.assertEqual(executor.lp_position_state.state, LPExecutorStates.FAILED)
 
     async def test_create_position_with_signature_in_metadata(self):
         """Test _create_position handles exception with signature in metadata"""
@@ -703,7 +661,8 @@ class TestLPExecutor(IsolatedAsyncioWrapperTestCase, LoggerMixinForTest):
 
         await executor._create_position()
 
-        self.assertEqual(executor._current_retries, 1)
+        # Connector handles retry internally; when it raises, executor transitions to FAILED
+        self.assertEqual(executor.lp_position_state.state, LPExecutorStates.FAILED)
 
     async def test_create_position_fetches_position_info(self):
         """Test _create_position fetches position info and stores initial amounts"""
@@ -860,8 +819,9 @@ class TestLPExecutor(IsolatedAsyncioWrapperTestCase, LoggerMixinForTest):
         connector._trigger_remove_liquidity_event.assert_called_once()
 
     async def test_close_position_exception(self):
-        """Test _close_position handles exception during close"""
+        """Test _close_position handles exception during close (connector handles retry)"""
         executor = self.get_executor()
+        executor.lp_position_state.state = LPExecutorStates.CLOSING
         executor.lp_position_state.position_address = "pos123"
 
         mock_position = MagicMock()
@@ -873,11 +833,13 @@ class TestLPExecutor(IsolatedAsyncioWrapperTestCase, LoggerMixinForTest):
 
         await executor._close_position()
 
-        self.assertEqual(executor._current_retries, 1)
+        # Connector handles retry internally; when it raises, executor transitions to FAILED
+        self.assertEqual(executor.lp_position_state.state, LPExecutorStates.FAILED)
 
     async def test_close_position_exception_with_signature(self):
         """Test _close_position handles exception with signature in metadata"""
         executor = self.get_executor()
+        executor.lp_position_state.state = LPExecutorStates.CLOSING
         executor.lp_position_state.position_address = "pos123"
 
         mock_position = MagicMock()
@@ -889,32 +851,8 @@ class TestLPExecutor(IsolatedAsyncioWrapperTestCase, LoggerMixinForTest):
 
         await executor._close_position()
 
-        self.assertEqual(executor._current_retries, 1)
-
-    def test_handle_close_failure_timeout_message(self):
-        """Test _handle_close_failure logs timeout appropriately"""
-        executor = self.get_executor()
-        executor._handle_close_failure(Exception("TRANSACTION_TIMEOUT: tx not confirmed"))
-        self.assertEqual(executor._current_retries, 1)
-
-    def test_handle_close_failure_with_signature(self):
-        """Test _handle_close_failure includes signature in message"""
-        executor = self.get_executor()
-        executor._current_retries = 9
-        executor.lp_position_state.position_address = "pos123"
-
-        executor._handle_close_failure(Exception("Error"), signature="sig123")
-
-        self.assertTrue(executor._max_retries_reached)
-
-    async def test_handle_create_failure_with_signature(self):
-        """Test _handle_create_failure includes signature in message"""
-        executor = self.get_executor()
-        executor._current_retries = 9
-
-        await executor._handle_create_failure(Exception("Error"), signature="sig123")
-
-        self.assertTrue(executor._max_retries_reached)
+        # Connector handles retry internally; when it raises, executor transitions to FAILED
+        self.assertEqual(executor.lp_position_state.state, LPExecutorStates.FAILED)
 
     def test_emit_already_closed_event(self):
         """Test _emit_already_closed_event emits synthetic event"""

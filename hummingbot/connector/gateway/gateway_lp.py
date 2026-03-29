@@ -500,6 +500,7 @@ class GatewayLp(GatewaySwap):
         slippage_pct: Optional[float] = None,
         pool_address: Optional[str] = None,
         extra_params: Optional[Dict[str, Any]] = None,
+        max_retries: int = 10,
     ):
         """
         Opens a concentrated liquidity position with explicit price range or calculated from percentages.
@@ -517,6 +518,7 @@ class GatewayLp(GatewaySwap):
         :param slippage_pct: Maximum allowed slippage percentage
         :param pool_address: Explicit pool address (optional, will lookup by trading_pair if not provided)
         :param extra_params: Optional connector-specific parameters (e.g., {"strategyType": 0} for Meteora)
+        :param max_retries: Maximum number of retry attempts for timeout errors
         :return: Response from the gateway API
         """
         # Check connector type is CLMM
@@ -572,9 +574,9 @@ class GatewayLp(GatewaySwap):
             "fee_tier": pool_address,  # Use pool address as fee tier identifier
         }
 
-        # Open position
-        try:
-            transaction_result = await self._get_gateway_instance().clmm_open_position(
+        # Define the gateway operation for retry wrapper
+        async def execute_open_position() -> Dict[str, Any]:
+            return await self._get_gateway_instance().clmm_open_position(
                 connector=self.connector_name,
                 network=self.network,
                 wallet_address=self.address,
@@ -585,6 +587,14 @@ class GatewayLp(GatewaySwap):
                 quote_token_amount=quote_token_amount,
                 slippage_pct=slippage_pct,
                 extra_params=extra_params
+            )
+
+        # Open position with retry logic
+        try:
+            transaction_result = await self._execute_with_retry(
+                operation=execute_open_position,
+                operation_name=f"CLMM open position on {trading_pair}",
+                max_retries=max_retries,
             )
             transaction_hash: Optional[str] = transaction_result.get("signature")
             if transaction_hash is not None and transaction_hash != "":
@@ -608,7 +618,7 @@ class GatewayLp(GatewaySwap):
             raise
         except Exception as e:
             self._handle_operation_failure(order_id, trading_pair, "opening CLMM position", e)
-            raise  # Re-raise so executor can catch and retry if needed
+            raise  # Re-raise so executor can handle failure state
 
     async def _amm_add_liquidity(
         self,
@@ -727,6 +737,7 @@ class GatewayLp(GatewaySwap):
         trading_pair: str,
         position_address: str,
         fail_silently: bool = False,
+        max_retries: int = 10,
     ):
         """
         Closes a concentrated liquidity position for the given position address.
@@ -736,6 +747,7 @@ class GatewayLp(GatewaySwap):
         :param trading_pair: The trading pair for the position
         :param position_address: The address of the position to close
         :param fail_silently: Whether to fail silently on error
+        :param max_retries: Maximum number of retry attempts for timeout errors
         """
         # Check connector type is CLMM
         if get_connector_type(self.connector_name) != ConnectorType.CLMM:
@@ -753,13 +765,21 @@ class GatewayLp(GatewaySwap):
             "position_address": position_address,
         }
 
-        try:
-            transaction_result = await self._get_gateway_instance().clmm_close_position(
+        # Define the gateway operation for retry wrapper
+        async def execute_close_position() -> Dict[str, Any]:
+            return await self._get_gateway_instance().clmm_close_position(
                 connector=self.connector_name,
                 network=self.network,
                 wallet_address=self.address,
                 position_address=position_address,
                 fail_silently=fail_silently
+            )
+
+        try:
+            transaction_result = await self._execute_with_retry(
+                operation=execute_close_position,
+                operation_name=f"CLMM close position {position_address}",
+                max_retries=max_retries,
             )
             transaction_hash: Optional[str] = transaction_result.get("signature")
             if transaction_hash is not None and transaction_hash != "":
@@ -784,7 +804,7 @@ class GatewayLp(GatewaySwap):
             raise
         except Exception as e:
             self._handle_operation_failure(order_id, trading_pair, "closing CLMM position", e)
-            raise  # Re-raise so executor can catch and retry if needed
+            raise  # Re-raise so executor can handle failure state
 
     async def _clmm_remove_liquidity(
         self,
