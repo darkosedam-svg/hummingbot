@@ -178,6 +178,9 @@ class LPRebalancer(ControllerBase):
         self._swap_executor_id: Optional[str] = None
         self._pending_swap_side: Optional[int] = None  # LP side to create after swap completes
 
+        # Track if initial position has been created (after that, always use side 1 or 2)
+        self._initial_position_created: bool = False
+
         # Initialize rate sources
         self.market_data_provider.initialize_rate_sources([
             ConnectorPair(
@@ -410,6 +413,7 @@ class LPRebalancer(ControllerBase):
                             controller_id=self.config.id,
                             executor_config=executor_config
                         ))
+                        self._initial_position_created = True
                         self._pending_balance_update = True
             else:
                 # Swap failed - log error and skip LP position creation this cycle
@@ -457,11 +461,20 @@ class LPRebalancer(ControllerBase):
 
             # Determine side for new position
             if self._pending_rebalance and self._pending_rebalance_side is not None:
+                # Rebalance: use the side determined by price direction
                 side = self._pending_rebalance_side
                 self._pending_rebalance = False
                 self._pending_rebalance_side = None
-            else:
+            elif not self._initial_position_created:
+                # Initial position: use configured side (can be 0=BOTH, 1=BUY, 2=SELL)
                 side = self.config.side
+            else:
+                # After initial position but no pending rebalance (e.g., position failed/closed)
+                # Determine side from current price vs price limits
+                if not self._pool_price:
+                    self.logger().info("Waiting for pool price to determine side")
+                    return actions
+                side = self._determine_side_from_price(self._pool_price)
 
             # Check if autoswap is needed before creating LP position
             if self.config.autoswap:
@@ -491,6 +504,7 @@ class LPRebalancer(ControllerBase):
                 controller_id=self.config.id,
                 executor_config=executor_config
             ))
+            self._initial_position_created = True
             self._pending_balance_update = True
             return actions
 
@@ -803,6 +817,42 @@ class LPRebalancer(ControllerBase):
             if self.config.sell_price_max and price > self.config.sell_price_max:
                 return False
         return True
+
+    def _determine_side_from_price(self, current_price: Decimal) -> int:
+        """
+        Determine side (1=BUY or 2=SELL) based on current price vs price limits.
+
+        Used after initial position to ensure we never use side=0 (BOTH) for rebalances.
+        - If price is closer to buy range, use BUY (1)
+        - If price is closer to sell range, use SELL (2)
+        """
+        # Get midpoints of buy and sell ranges
+        buy_mid = None
+        sell_mid = None
+
+        if self.config.buy_price_min and self.config.buy_price_max:
+            buy_mid = (self.config.buy_price_min + self.config.buy_price_max) / 2
+        if self.config.sell_price_min and self.config.sell_price_max:
+            sell_mid = (self.config.sell_price_min + self.config.sell_price_max) / 2
+
+        # If both ranges defined, use the one price is closer to
+        if buy_mid and sell_mid:
+            if current_price <= buy_mid:
+                return 1  # BUY - price in lower range
+            elif current_price >= sell_mid:
+                return 2  # SELL - price in upper range
+            else:
+                # Price between buy_mid and sell_mid - use BUY if closer to buy_mid
+                return 1 if (current_price - buy_mid) < (sell_mid - current_price) else 2
+
+        # If only one range defined, use that side
+        if buy_mid:
+            return 1
+        if sell_mid:
+            return 2
+
+        # No price limits defined - default to BUY
+        return 1
 
     async def update_processed_data(self):
         """Called every tick - always fetch fresh pool price for accurate position creation."""
