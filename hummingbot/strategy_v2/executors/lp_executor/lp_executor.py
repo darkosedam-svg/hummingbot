@@ -671,9 +671,17 @@ class LPExecutor(ExecutorBase):
             "position_rent_refunded": float(self.lp_position_state.position_rent_refunded),
             "tx_fee": float(self.lp_position_state.tx_fee),
             "out_of_range_seconds": self.lp_position_state.get_out_of_range_seconds(current_time),
-            # Initial amounts (actual deposited) for inventory tracking
-            "initial_base_amount": float(self.lp_position_state.initial_base_amount),
-            "initial_quote_amount": float(self.lp_position_state.initial_quote_amount),
+            # Initial amounts (actual deposited) for inventory tracking, fallback to config
+            "initial_base_amount": float(
+                self.lp_position_state.initial_base_amount
+                if self.lp_position_state.initial_base_amount > 0 or self.lp_position_state.initial_quote_amount > 0
+                else self.config.base_amount
+            ),
+            "initial_quote_amount": float(
+                self.lp_position_state.initial_quote_amount
+                if self.lp_position_state.initial_base_amount > 0 or self.lp_position_state.initial_quote_amount > 0
+                else self.config.quote_amount
+            ),
         }
 
     # Required abstract methods from ExecutorBase
@@ -692,12 +700,8 @@ class LPExecutor(ExecutorBase):
         for consistent reporting across different pools. Uses stored initial
         amounts and add_mid_price for accurate calculation matching lphistory.
         Works for both open positions and closed positions (using final returned amounts).
-        Returns 0 if position was never created (FAILED state).
+        Falls back to config values if initial amounts not yet set.
         """
-        # If position was never created, no P&L
-        if self.lp_position_state.initial_base_amount == 0 and self.lp_position_state.initial_quote_amount == 0:
-            return Decimal("0")
-
         if self._current_price is None or self._current_price == 0:
             return Decimal("0")
         current_price = self._current_price
@@ -705,9 +709,12 @@ class LPExecutor(ExecutorBase):
         # Use stored add_mid_price for initial value, fall back to current price if not set
         add_price = self.lp_position_state.add_mid_price if self.lp_position_state.add_mid_price > 0 else current_price
 
-        # Use stored initial amounts (actual deposited)
+        # Use stored initial amounts, fall back to config if not set (position not yet created)
         initial_base = self.lp_position_state.initial_base_amount
         initial_quote = self.lp_position_state.initial_quote_amount
+        if initial_base == 0 and initial_quote == 0:
+            initial_base = self.config.base_amount
+            initial_quote = self.config.quote_amount
 
         # Initial value (actual deposited amounts, valued at ADD time price)
         initial_value = initial_base * add_price + initial_quote
@@ -739,12 +746,8 @@ class LPExecutor(ExecutorBase):
 
         Both P&L and initial value are converted to global token (USD) for
         consistent percentage calculation across different pools.
-        Returns 0 if position was never created (FAILED state).
+        Falls back to config values if initial amounts not yet set.
         """
-        # If position was never created, no P&L
-        if self.lp_position_state.initial_base_amount == 0 and self.lp_position_state.initial_quote_amount == 0:
-            return Decimal("0")
-
         pnl_global = self.get_net_pnl_quote()  # Already in global token (USD)
         if pnl_global == Decimal("0"):
             return Decimal("0")
@@ -756,9 +759,12 @@ class LPExecutor(ExecutorBase):
         # Use stored add_mid_price for initial value to match get_net_pnl_quote()
         add_price = self.lp_position_state.add_mid_price if self.lp_position_state.add_mid_price > 0 else current_price
 
-        # Use stored initial amounts (actual deposited)
+        # Use stored initial amounts, fall back to config if not set
         initial_base = self.lp_position_state.initial_base_amount
         initial_quote = self.lp_position_state.initial_quote_amount
+        if initial_base == 0 and initial_quote == 0:
+            initial_base = self.config.base_amount
+            initial_quote = self.config.quote_amount
 
         # Initial value in pool quote currency
         initial_value_quote = initial_base * add_price + initial_quote

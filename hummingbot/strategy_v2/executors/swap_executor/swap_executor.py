@@ -92,9 +92,12 @@ class SwapExecutor(ExecutorBase):
         self._exchange_order_id: Optional[str] = None  # Transaction hash/signature
         self._order_id: Optional[str] = None  # Internal order ID from connector
         self._selected_provider: Optional[str] = None  # Provider used for multi-provider comparison
-        # Network info - resolved in on_start from config or connector
-        self._chain: Optional[str] = None
-        self._network_name: Optional[str] = None
+        # Network info - parsed from config if available, otherwise resolved in on_start from connector
+        if config.network:
+            self._chain, self._network_name = self.parse_network(config.network)
+        else:
+            self._chain = None
+            self._network_name = None
 
     def _validate_and_normalize_connector(self, connector_name: str) -> Optional[str]:
         """
