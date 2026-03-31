@@ -3,9 +3,12 @@ Shared utilities for Gateway executors.
 
 Provides connector validation and normalization for SwapExecutor and LPExecutor.
 """
+import logging
 from typing import Callable, List, Optional, Tuple
 
 from hummingbot.client.settings import GATEWAY_CONNECTORS
+
+logger = logging.getLogger(__name__)
 
 
 def validate_and_normalize_connector(
@@ -19,6 +22,8 @@ def validate_and_normalize_connector(
     - If connector already has a type suffix (e.g., /router, /clmm), validates it
     - If connector is base name only (e.g., "jupiter"), auto-appends the required type
     - Uses GATEWAY_CONNECTORS list populated at gateway startup
+    - If GATEWAY_CONNECTORS is empty, skips validation and normalizes the name
+      (Gateway will validate at execution time)
 
     Args:
         connector_name: Connector name from config (e.g., "jupiter", "meteora/clmm")
@@ -41,7 +46,7 @@ def validate_and_normalize_connector(
     """
     type_suffix = f"/{required_type}"
 
-    # If already has suffix, validate it matches and exists
+    # If already has suffix, validate it matches the required type
     if "/" in connector_name:
         base, connector_type = connector_name.split("/", 1)
 
@@ -51,6 +56,15 @@ def validate_and_normalize_connector(
                 f"'{connector_type}' is not supported."
             )
             return None, False
+
+        # If GATEWAY_CONNECTORS is empty, skip validation (API context without monitor loop)
+        # Gateway will validate at execution time
+        if not GATEWAY_CONNECTORS:
+            logger.debug(
+                f"GATEWAY_CONNECTORS empty, skipping validation for {connector_name}. "
+                "Gateway will validate at execution time."
+            )
+            return connector_name, True
 
         if connector_name not in GATEWAY_CONNECTORS:
             matching_connectors = [c for c in GATEWAY_CONNECTORS if type_suffix in c]
@@ -64,6 +78,15 @@ def validate_and_normalize_connector(
 
     # Base name only - auto-append the required type
     normalized_name = f"{connector_name}/{required_type}"
+
+    # If GATEWAY_CONNECTORS is empty, skip validation (API context without monitor loop)
+    # Just normalize the name and let Gateway validate at execution time
+    if not GATEWAY_CONNECTORS:
+        logger.debug(
+            f"GATEWAY_CONNECTORS empty, normalizing {connector_name} -> {normalized_name}. "
+            "Gateway will validate at execution time."
+        )
+        return normalized_name, True
 
     if normalized_name in GATEWAY_CONNECTORS:
         return normalized_name, True
