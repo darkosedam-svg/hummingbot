@@ -3,10 +3,14 @@ import os
 import subprocess
 import sys
 
-import numpy as np
 from Cython.Build import cythonize
 from setuptools import find_packages, setup
 from setuptools.command.build_ext import build_ext
+
+try:
+    import numpy as np
+except ImportError:
+    np = None
 
 is_posix = (os.name == "posix")
 
